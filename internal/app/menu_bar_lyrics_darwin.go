@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"os"
 	"time"
 	"unicode/utf16"
 
@@ -61,7 +62,7 @@ type menuBarLyrics struct {
 	activeBackend                                       string
 	controlPress                                        *menuBarControlPress
 	controlReleaseTimer                                 *time.Timer
-	lastControlRelease                                  float64
+	controlRelease                                      menuBarControlRelease
 }
 
 type menuBarRefreshSettings struct {
@@ -299,9 +300,14 @@ func (d *menuBarLyrics) pointer() (nsPoint, bool, bool) {
 	return nsPoint{p.X - f.Origin.X, p.Y - f.Origin.Y}, true, inBar
 }
 
+var menuBarControlDebug = os.Getenv("LILT_PLUS_MENU_BAR_DEBUG") == "1"
+
 func (d *menuBarLyrics) control(index int) {
 	if !d.live() || d.a.pl.Current() == nil {
 		return
+	}
+	if menuBarControlDebug {
+		log.Printf("menu bar control: dispatch index=%d playing=%t liked=%t", index, d.a.pl.Playing(), d.a.isLiked(d.a.pl.Current()))
 	}
 	switch index {
 	case 0:
@@ -335,7 +341,9 @@ func (d *menuBarLyrics) visibleControlIndex() (int, bool) {
 // If a mirrored item sends only the press action, check for release while
 // that press is outstanding. There is no additional idle/animation timer.
 func (d *menuBarLyrics) waitControlRelease(press *menuBarControlPress) {
-	d.controlReleaseTimer = time.AfterFunc(20*time.Millisecond, func() {
+	// A tap may already be up when its down action arrives. Give the native
+	// up callback a short opportunity to arrive before polling the fallback.
+	d.controlReleaseTimer = time.AfterFunc(30*time.Millisecond, func() {
 		mygo.RunOnMain(func() {
 			if !d.live() || d.controlPress != press {
 				return
@@ -345,12 +353,12 @@ func (d *menuBarLyrics) waitControlRelease(press *menuBarControlPress) {
 				d.waitControlRelease(press)
 				return
 			}
-			d.finishControlPress()
+			d.finishControlPress(0, false)
 		})
 	})
 }
 
-func (d *menuBarLyrics) finishControlPress() {
+func (d *menuBarLyrics) finishControlPress(stamp float64, mouseUp bool) {
 	press := d.controlPress
 	if press == nil {
 		return
@@ -362,29 +370,40 @@ func (d *menuBarLyrics) finishControlPress() {
 	}
 	// Mark the release before invoking playback: a queued native action for
 	// the same mouse event must not trigger a second command.
-	info := mbSend(mbClass("NSProcessInfo"), "processInfo")
-	d.lastControlRelease = objc.Send[float64](info, mbSel("systemUptime"))
 	defer mbPool()()
+	if !d.controlRelease.claim(stamp, mouseUp, mbControlUptime()) {
+		return
+	}
 	index, visible := d.visibleControlIndex()
-	if i := press.release(index, visible); i >= 0 {
+	i := press.release(index, visible)
+	if menuBarControlDebug {
+		log.Printf("menu bar control: finish start=%d end=%d visible=%t nativeUp=%t dispatch=%d", press.index, index, visible, mouseUp, i)
+	}
+	if i >= 0 {
 		d.control(i)
 	}
 }
 
-func (d *menuBarLyrics) duplicateControlAction() bool {
-	if d.lastControlRelease == 0 {
-		return false
-	}
+func mbControlUptime() float64 {
+	info := mbSend(mbClass("NSProcessInfo"), "processInfo")
+	return objc.Send[float64](info, mbSel("systemUptime"))
+}
+
+func mbControlEvent() (stamp float64, edge menuBarControlEdge) {
 	event := mbSend(mbSend(mbClass("NSApplication"), "sharedApplication"), "currentEvent")
 	if event == 0 {
-		return false
+		return 0, menuBarEdgeUnknown
 	}
 	kind := objc.Send[uint](event, mbSel("type"))
-	if kind != 1 && kind != 2 { // left mouse down/up
-		return false
+	switch kind {
+	case 1: // NSEventTypeLeftMouseDown
+		edge = menuBarEdgeDown
+	case 2: // NSEventTypeLeftMouseUp
+		edge = menuBarEdgeUp
+	default:
+		return 0, menuBarEdgeUnknown
 	}
-	stamp := objc.Send[float64](event, mbSel("timestamp"))
-	return stamp > 0 && stamp <= d.lastControlRelease
+	return objc.Send[float64](event, mbSel("timestamp")), edge
 }
 
 func (d *menuBarLyrics) click() {
@@ -393,23 +412,31 @@ func (d *menuBarLyrics) click() {
 	}
 	defer mbPool()()
 	pressed := mbLeftPressed()
-	if d.controlPress != nil {
-		if !pressed {
-			d.finishControlPress()
-		}
-		return
-	}
-	if !pressed && d.duplicateControlAction() {
+	stamp, edge := mbControlEvent()
+	if d.controlRelease.seen(stamp) {
 		return
 	}
 	index, visible := d.visibleControlIndex()
+	action := menuBarRouteControl(edge, pressed, d.controlPress != nil)
+	if menuBarControlDebug {
+		log.Printf("menu bar control: edge=%d stamp=%.6f pressed=%t pending=%t index=%d visible=%t action=%d", edge, stamp, pressed, d.controlPress != nil, index, visible, action)
+	}
+	if d.controlPress != nil {
+		if action == menuBarActionFinish {
+			d.finishControlPress(stamp, edge == menuBarEdgeUp)
+		}
+		return
+	}
 	if visible {
-		if pressed {
+		switch action {
+		case menuBarActionBegin:
 			d.controlPress = &menuBarControlPress{index: index}
 			d.waitControlRelease(d.controlPress)
-		} else if index >= 0 {
-			// Preserve ordinary native mouse-up-only delivery.
-			d.control(index)
+		case menuBarActionReleaseOnly:
+			// Consume an up-only callback before invoking any command/redraw.
+			if d.controlRelease.claim(stamp, edge == menuBarEdgeUp, mbControlUptime()) && index >= 0 {
+				d.control(index)
+			}
 		}
 		return
 	}
