@@ -2,7 +2,7 @@
   "name": "Lilt Plus",
   "identifier": "local.liltplus.player",
   "slug": "lilt-plus",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "out": "build/plus",
   "resources": ["LICENSE", "THIRD_PARTY_NOTICES.md", "README.md"],
   "macos": {
