@@ -147,6 +147,17 @@ func TestSettingsPageSpaceTogglesControl(t *testing.T) {
 	a.pl.Attach(out)
 	defer out.Close()
 	tt := ui.NewTester(a.view, 1180, 780)
+	tt.Frame()
+	// Platform-specific settings can move the switch below the fold.
+	// Scroll it into the content viewport before interacting with it.
+	r, ok := tt.Find("切换热评")
+	if !ok {
+		t.Fatal("hot comments switch is missing from settings")
+	}
+	if center := r.Y + r.H/2; center < 150 || center > 600 {
+		tt.Scroll(1000, 550, 0, center-390)
+		tt.Frame()
+	}
 	if err := tt.Click("切换热评"); err != nil {
 		t.Fatal(err)
 	}

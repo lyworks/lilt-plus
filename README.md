@@ -1,9 +1,28 @@
-# Lilt
+# Lilt Plus
 
-Lilt 是基于 MyGo 云音乐改造的第三方 QQ 音乐客户端，使用 Go 原生界面与播放器，以纯 Go 直接连接 QQ 音乐服务。
-![截图1](assets/image.png)
+Lilt Plus 是 [Lilt（Amamiya23/mygo-qyin）](https://github.com/Amamiya23/mygo-qyin) 的独立派生版本，由 Ly8025 在上游 v0.6.0 的基础上修改，重点优化 macOS 菜单栏歌词及播放交互。
 
-## 功能
+本项目保留上游的 Go 原生界面、播放器和 QQ 音乐服务接入。Plus 可与原版独立安装，采用独立应用标识与配置目录。
+
+## Plus 新增功能
+
+- macOS 菜单栏实时歌词、连续滚动和逐字扫光（普通歌词按时间估算）。
+- 鼠标悬停显示上一首、播放/暂停、下一首和喜欢按钮。
+- 可调歌词字号、区域宽度及自动宽度。
+- 可选原生图层及 Core Animation 系统驱动动画（实验性功能）。
+- 渲染暂不可用时自动回退、重试与恢复，保留用户设置。
+- 独立缓存目录；关闭上游自动更新，避免原版覆盖 Plus。
+
+## 当前状态
+
+- 预发行版本，基于上游 v0.6.0；已在 Apple Silicon Mac 上完成实机验证及内部模块回归测试。
+- 已知问题：菜单栏的播放/暂停按钮存在点击暂停无响应的情况，待修复。
+- Plus 新增功能目前面向 macOS，其他平台未进行本次实机验收。
+- 暂不提供 Plus 自动更新，请通过本仓库的后续 Release 手动更新。
+
+## 上游项目功能
+
+![上游 Lilt 界面截图](assets/image.png)
 
 - QQ / 微信扫码登录
 - 每日推荐、个性化歌曲货架、推荐歌单、排行榜、我的歌单
@@ -25,13 +44,14 @@ Lilt 是基于 MyGo 云音乐改造的第三方 QQ 音乐客户端，使用 Go �
 
 ```bash
 go tool mygo dev     # 开发模式运行
-go tool mygo build -platform windows/amd64  # 打包到 build/
-go test ./internal/...                      # 运行测试
+go tool mygo build -platform darwin/arm64   # Apple Silicon Mac，打包到 build/plus/
+go test -count=1 ./internal/...             # 运行回归测试
 go tool mygo vet .
 ```
 
 ## 致谢
 
+- [Lilt / Amamiya23](https://github.com/Amamiya23/mygo-qyin)：原始 QQ 音乐客户端及其贡献者。
 - [MyGo](https://github.com/egoist/mygo)：原生 UI 与应用框架
 - [mygo-cloudmusic](https://github.com/egoist/mygo-cloudmusic)：网易云原生界面与播放器
 - [qq-music-api](https://github.com/Rain120/qq-music-api)：提供登陆、个人内容获取、歌曲播放等
@@ -41,4 +61,6 @@ go tool mygo vet .
 
 ## 许可证
 
-[AGPL-3.0](LICENSE)
+[AGPL-3.0](LICENSE)。保留原项目许可证及 [第三方声明](THIRD_PARTY_NOTICES.md)。
+
+本派生版本于 2026-12-04 整理发布说明，修改内容见上述 Plus 新增功能与 Git 提交记录。

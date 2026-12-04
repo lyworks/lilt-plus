@@ -20,6 +20,14 @@ type settings struct {
 	// Notch shows the quick player around the notch: the listener turns
 	// it on.
 	Notch bool `json:"notch"`
+	// MenuBarLyrics enables the independent macOS menu bar mini player.
+	MenuBarLyrics             bool `json:"menuBarLyrics"`
+	MenuBarLyricsWidth        int  `json:"menuBarLyricsWidth,omitempty"`
+	MenuBarLyricsFontSize     int  `json:"menuBarLyricsFontSize,omitempty"`
+	MenuBarLyricsPlain        bool `json:"menuBarLyricsPlain,omitempty"`
+	MenuBarLyricsLegacy       bool `json:"menuBarLyricsLegacy,omitempty"`
+	MenuBarLyricsLayers       bool `json:"menuBarLyricsLayers,omitempty"`
+	MenuBarLyricsSystemMotion bool `json:"menuBarLyricsSystemMotion,omitempty"`
 	// DesktopLyrics enables the independent floating lyrics panel.
 	DesktopLyrics         bool    `json:"desktopLyrics"`
 	DesktopLyricsLocked   bool    `json:"desktopLyricsLocked"`
@@ -111,7 +119,7 @@ type settings struct {
 }
 
 func defaultSettings() settings {
-	return settings{NotchActivity: true, Quality: "exhigh", Appearance: "system", SidebarMaterial: "acrylic", Volume: 0.8, PlaybackFade: true, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, Captions: true}
+	return settings{MenuBarLyrics: isLiltPlus() && runtime.GOOS == "darwin", NotchActivity: true, Quality: "exhigh", Appearance: "system", SidebarMaterial: "acrylic", Volume: 0.8, PlaybackFade: true, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048, Captions: true}
 }
 
 func (s settings) autoCheckUpdates() bool {
@@ -220,6 +228,10 @@ const oldName = "MyGo QQ 音乐"
 // the login, settings and where playback was left go on. It must run before
 // anything reads them.
 func moveOldData() {
+	// A separately installed fork must never move the official app’s data.
+	if isLiltPlus() {
+		return
+	}
 	previous := oldName
 	if strings.HasSuffix(mygo.App.Name(), " Dev") {
 		previous += " Dev"
@@ -373,4 +385,12 @@ var cacheLimits = []struct {
 	{2048, "2 GB"},
 	{5120, "5 GB"},
 	{10240, "10 GB"},
+}
+
+func (a *app) setMenuBarLyricsEnabled(enabled bool) {
+	a.settings.MenuBarLyrics = enabled
+	a.settings.save()
+	a.syncMenuBarLyrics()
+	a.refreshLyricsTray()
+	a.redraw()
 }

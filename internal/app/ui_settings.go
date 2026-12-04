@@ -2,6 +2,7 @@ package app
 
 import (
 	"runtime"
+	"strconv"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -170,6 +171,81 @@ func (a *app) settingsContent(c *ui.Context) {
 			// Only on macOS: elsewhere the icon is always in the notification
 			// area.
 			if runtime.GOOS == "darwin" {
+				row("菜单栏歌词", "实时歌词；鼠标移入时显示上一首、播放/暂停、下一首和喜欢", func() {
+					if ui.Switch(c.Key("menu-bar-lyrics"), &s.MenuBarLyrics).Label("菜单栏歌词").Changed() {
+						a.setMenuBarLyricsEnabled(s.MenuBarLyrics)
+					}
+				})
+				if s.MenuBarLyrics {
+					row("歌词扫光", "已唱文字变绿；普通歌词按时间估算", func() {
+						enabled := !s.MenuBarLyricsPlain
+						if ui.Switch(c.Key("menu-bar-lyric-sweep"), &enabled).Label("歌词扫光").Changed() {
+							s.MenuBarLyricsPlain = !enabled
+							s.save()
+							a.redraw()
+						}
+					})
+					row("平滑动画", "30 FPS 连续滚动和扫光；关闭可恢复原生标题兼容模式", func() {
+						enabled := !s.MenuBarLyricsLegacy
+						if ui.Switch(c.Key("menu-bar-lyric-smooth"), &enabled).Label("平滑动画").Changed() {
+							s.MenuBarLyricsLegacy = !enabled
+							s.save()
+							a.redraw()
+						}
+					})
+					if !s.MenuBarLyricsLegacy {
+						row("原生图层渲染（实验）", "减少每帧图片替换；暂不可用时自动回退并重试；若歌词不显示可手动关闭", func() {
+							if ui.Switch(c.Key("menu-bar-lyric-layers"), &s.MenuBarLyricsLayers).Label("原生图层渲染（实验）").Changed() {
+								s.save()
+								a.redraw()
+							}
+						})
+					}
+					if !s.MenuBarLyricsLegacy && s.MenuBarLyricsLayers {
+						row("系统驱动动画（实验）", "使用 Core Animation 插值；暂不可用时自动回退并重试", func() {
+							if ui.Switch(c.Key("menu-bar-system-motion"), &s.MenuBarLyricsSystemMotion).Label("系统驱动动画（实验）").Changed() {
+								s.save()
+								a.redraw()
+							}
+						})
+					}
+					row("歌词字体大小", "仅影响菜单栏歌词", func() {
+						labels := []string{"跟随系统", "10 pt", "11 pt", "12 pt", "13 pt", "14 pt", "15 pt", "16 pt"}
+						chosen := labels[0]
+						if menuBarFontSize(s.MenuBarLyricsFontSize) != 0 {
+							chosen = strconv.Itoa(s.MenuBarLyricsFontSize) + " pt"
+						}
+						if ui.Select(c.Key("menu-bar-lyric-font"), &chosen, labels).Label("歌词字体大小").Width(126).Changed() {
+							s.MenuBarLyricsFontSize = 0
+							for i, label := range labels {
+								if i > 0 && label == chosen {
+									s.MenuBarLyricsFontSize = i + 9
+								}
+							}
+							s.save()
+							a.redraw()
+						}
+					})
+					row("歌词区域宽度", "空间不足时选择紧凑；宽度固定，避免歌词跳动", func() {
+						values := []int{0, 104, 128, 160, 200}
+						labels := []string{"自动", "紧凑 · 104", "较窄 · 128", "标准 · 160", "较宽 · 200"}
+						chosen := labels[0]
+						for i, v := range values {
+							if v == s.MenuBarLyricsWidth {
+								chosen = labels[i]
+							}
+						}
+						if ui.Select(c.Key("menu-bar-lyric-width"), &chosen, labels).Label("歌词区域宽度").Width(142).Changed() {
+							for i, label := range labels {
+								if label == chosen {
+									s.MenuBarLyricsWidth = values[i]
+								}
+							}
+							s.save()
+							a.redraw()
+						}
+					})
+				}
 				row("应用图标", "显示在菜单栏时，关闭窗口后可从菜单栏图标打开", func() {
 					labels := make([]string, len(appIcons))
 					chosen := appIcons[0].label
@@ -418,6 +494,15 @@ func (a *app) settingsContent(c *ui.Context) {
 	})
 
 	group("关于与更新", func() {
+		if isLiltPlus() {
+			row("Lilt Plus "+mygo.App.Version(), "自定义版本 · 通过合并官方源码后重新编译更新", func() {
+				services := c.Services()
+				ui.Button(c.Key("upstream-releases"), "官方版本").OnClick(func() {
+					services.OpenURL("https://github.com/Amamiya23/mygo-qyin/releases")
+				})
+			})
+			return
+		}
 		desc := ""
 		switch a.update.state {
 		case updateAvailable:

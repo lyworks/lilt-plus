@@ -142,6 +142,10 @@ func (a *app) trayMenu() *mygo.Menu {
 		lyrics = append(lyrics, mygo.Separator())
 		items = append(items, lyrics...)
 	}
+	if runtime.GOOS == "darwin" {
+		items = append(items, &mygo.MenuItem{Label: "菜单栏歌词", Type: mygo.MenuItemCheckbox, Checked: a.settings.MenuBarLyrics,
+			Click: run(func() { a.setMenuBarLyricsEnabled(!a.settings.MenuBarLyrics) })}, mygo.Separator())
+	}
 	items = append(items,
 		&mygo.MenuItem{Label: "设置…", Click: run(front(a.openSettings))},
 		&mygo.MenuItem{Label: "检查更新…", Click: run(front(func() { a.checkForUpdates(true) }))},

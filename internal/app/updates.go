@@ -50,6 +50,9 @@ type appUpdate struct {
 }
 
 func (a *app) startUpdateChecks() {
+	if isLiltPlus() {
+		return // The private build is updated by merging source, not installing upstream binaries.
+	}
 	const initialDelay = 10 * time.Second
 	a.update.timer = time.AfterFunc(initialDelay, func() {
 		mygo.RunOnMain(func() {
@@ -71,6 +74,12 @@ func (a *app) startUpdateChecks() {
 }
 
 func (a *app) checkForUpdates(manual bool) {
+	if isLiltPlus() {
+		if manual {
+			a.updateToast("Lilt Plus 请合并官方源码后重新编译更新")
+		}
+		return
+	}
 	u := &a.update
 	if a.quitting || (!manual && !a.settings.autoCheckUpdates()) {
 		return

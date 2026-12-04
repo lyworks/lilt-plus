@@ -70,6 +70,7 @@ type app struct {
 	notch         *notch
 	desktopLyrics *desktopLyrics
 	taskbarLyrics *taskbarLyrics
+	menuBarLyrics *menuBarLyrics
 	thumbnailBar  thumbnailBar
 	tray          *mygo.Tray // the icon in the menu bar or notification area, while it shows
 	art           *artCache
@@ -238,6 +239,7 @@ func (a *app) post(fn func()) {
 }
 
 func (a *app) redraw() {
+	a.refreshMenuBarLyrics()
 	if a.win != nil {
 		invalidateWindow(a.win)
 	}
@@ -418,6 +420,7 @@ func Run() error {
 			a.resumeMainWindow()
 		})
 		a.applyTray()
+		a.syncMenuBarLyrics()
 		a.syncDesktopLyrics()
 		a.syncTaskbarLyrics()
 		if shotHook != nil {
@@ -431,6 +434,7 @@ func Run() error {
 	})
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		a.quitting = true
+		a.destroyMenuBarLyrics()
 		if a.thumbnailBar.offTheme != nil {
 			a.thumbnailBar.offTheme()
 			a.thumbnailBar.offTheme = nil
