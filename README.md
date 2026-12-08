@@ -1,6 +1,6 @@
 # Lilt Plus
 
-Lilt Plus 是 [Lilt（Amamiya23/mygo-qyin）](https://github.com/Amamiya23/mygo-qyin) 的独立派生版本，由 lyworks 在上游 v0.6.0 的基础上修改，重点优化 macOS 菜单栏歌词及播放交互。
+Lilt Plus 是 [Lilt（Amamiya23/Lilt）](https://github.com/Amamiya23/Lilt) 的独立派生版本，由 Ly 维护，基于上游 v0.6.1，重点优化 macOS 菜单栏歌词及播放交互。
 
 本项目保留上游的 Go 原生界面、播放器和 QQ 音乐服务接入。Plus 可与原版独立安装，采用独立应用标识与配置目录。
 
@@ -11,14 +11,14 @@ Lilt Plus 是 [Lilt（Amamiya23/mygo-qyin）](https://github.com/Amamiya23/mygo-
 - 可调歌词字号、区域宽度及自动宽度。
 - 可选原生图层及 Core Animation 系统驱动动画（实验性功能）。
 - 渲染暂不可用时自动回退、重试与恢复，保留用户设置。
-- 独立缓存目录；关闭上游自动更新，避免原版覆盖 Plus。
+- 独立缓存目录及独立的 GitHub 签名更新渠道，避免原版覆盖 Plus。
 
 ## 当前状态
 
-- 当前版本 0.6.1（预发行），基于上游 v0.6.0；已在 Apple Silicon Mac 上完成实机验证及内部模块回归测试。
+- 本分支源码版本 0.6.2，基于上游 v0.6.1；已通过内部模块回归测试及 Apple Silicon Mac 本地构建与实机验收。实际发布状态以本仓库 Release 为准。
 - 已修复：菜单栏播放、暂停及收藏按钮无法通过触控板轻触正常操作的问题。
-- Plus 新增功能目前面向 macOS，其他平台未进行本次实机验收。
-- 暂不提供 Plus 自动更新，请通过本仓库的后续 Release 手动更新。
+- Plus 菜单栏功能面向 macOS；Windows x64 已通过交叉编译，尚未进行 Windows 真机验收。
+- 0.6.2 接入独立签名 OTA 更新；旧版预发行客户端需手动安装支持 OTA 的版本。完整升级流程仍待实际验证，详见 [项目状态](PROJECT-STATE.md)。
 
 ## 上游项目功能
 
@@ -51,7 +51,7 @@ go tool mygo vet .
 
 ## 致谢
 
-- [Lilt / Amamiya23](https://github.com/Amamiya23/mygo-qyin)：原始 QQ 音乐客户端及其贡献者。
+- [Lilt / Amamiya23](https://github.com/Amamiya23/Lilt)：原始 QQ 音乐客户端及其贡献者。
 - [MyGo](https://github.com/egoist/mygo)：原生 UI 与应用框架
 - [mygo-cloudmusic](https://github.com/egoist/mygo-cloudmusic)：网易云原生界面与播放器
 - [qq-music-api](https://github.com/Rain120/qq-music-api)：提供登陆、个人内容获取、歌曲播放等

@@ -1,31 +1,37 @@
-# Pushing a tag such as v0.2.0 builds the apps of macOS, Windows and
-# Linux, signs their updates, and uploads them to a draft
+# Pushing a tag such as lilt-plus-v0.6.2 builds the supported macOS and Windows apps, signs their updates, and uploads them to a draft
 # release of the tag, which is published by hand: installed apps update
 # to it then.
 name: Release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["lilt-plus-v*"]
 
 permissions:
   contents: write # the draft release, and the uploads to it
 
 jobs:
   draft-release:
+    if: github.repository == 'lyworks/lilt-plus'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       # mygo build uploads to the release of mygo.json's version, whichever
       # tag started the workflow.
       - name: Check the version
-        run: test "$GITHUB_REF_NAME" = "v$(jq -r .version mygo.json)"
+        run: |
+          test "$GITHUB_REF_NAME" = "lilt-plus-v$(jq -r .version mygo.json)"
+          jq -e '.name == "Lilt Plus" and .identifier == "local.liltplus.player" and .updates.github == "lyworks/lilt-plus" and .updates.tagPrefix == "lilt-plus-v" and (.updates.publicKey | length > 0)' mygo.json >/dev/null
+      - name: Check signing secret exists
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: test -n "$MYGO_UPDATER_PRIVATE_KEY"
       # mygo build puts the version's section of CHANGELOG.md in the update
       # manifests, which the update window shows; the release page gets the
       # same notes, in place of GitHub's from the pull requests.
       - name: Take the notes from the changelog
         run: |
-          awk -v heading="## ${GITHUB_REF_NAME#v}" '
+          awk -v heading="## ${GITHUB_REF_NAME#lilt-plus-v}" '
             /^## / { inside = ($0 == heading); next }
             inside
           ' CHANGELOG.md | sed '/./,$!d' > "$RUNNER_TEMP/notes.md"
@@ -51,9 +57,8 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - { name: macOS, os: macos-latest, platform: "darwin/arm64,darwin/amd64" }
-          - { name: Windows, os: ubuntu-latest, platform: "windows/amd64,windows/arm64" }
-          - { name: Linux, os: ubuntu-latest, platform: "linux/amd64,linux/arm64" }
+          - { name: macOS, os: macos-latest, platform: "darwin/arm64" }
+          - { name: Windows, os: ubuntu-latest, platform: "windows/amd64" }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -76,7 +81,7 @@ jobs:
             { print }
           ' CHANGELOG.md > "$RUNNER_TEMP/CHANGELOG.md"
           mv "$RUNNER_TEMP/CHANGELOG.md" CHANGELOG.md
-          awk -v heading="## ${GITHUB_REF_NAME#v}" '
+          awk -v heading="## ${GITHUB_REF_NAME#lilt-plus-v}" '
             /^## / { inside = ($0 == heading); next }
             inside
           ' CHANGELOG.md | sed '/./,$!d' > "$RUNNER_TEMP/manifest-notes.md"

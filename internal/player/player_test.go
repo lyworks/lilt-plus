@@ -485,6 +485,52 @@ func TestCacheCoversAndLyricsShareSpace(t *testing.T) {
 	}
 }
 
+// Asynchronous cover pruning enforces the cache limit once Wait returns and ignores corrupt entries for LRU touches.
+func TestCacheSchedulePruneAndWait(t *testing.T) {
+	dir := t.TempDir()
+	c := NewCache(dir, 400)
+	// Each cover matches the batch threshold (limit/4 == 100) so the final write always schedules a prune.
+	chunk := bytes.Repeat([]byte("a"), 100)
+	for i := range 6 {
+		url := "https://example.com/c" + strconv.Itoa(i) + ".jpg"
+		if !c.KeepCover(url, chunk) {
+			t.Fatalf("KeepCover %d failed", i)
+		}
+		if i == 0 {
+			old := time.Now().Add(-2 * time.Hour)
+			os.Chtimes(c.coverPath(url), old, old)
+		}
+	}
+	c.Wait()
+	if n := c.Size(); n > 400 {
+		t.Fatalf("size after Wait() = %d, want <= 400", n)
+	}
+	if _, ok := c.LookupCover("https://example.com/c0.jpg"); ok {
+		t.Fatal("oldest cover was not evicted by scheduled prune")
+	}
+
+	// Corrupt JSON lyrics must not refresh their LRU timestamp on failed lookup.
+	badPath := c.lyricPath(999)
+	if err := os.MkdirAll(filepath.Dir(badPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(badPath, []byte("{bad"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	os.Chtimes(badPath, old, old)
+	if _, ok := c.LookupLyrics(999); ok {
+		t.Fatal("corrupt lyrics unexpectedly loaded")
+	}
+	info, err := os.Stat(badPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(old) {
+		t.Fatalf("corrupt lyrics mtime changed from %v to %v", old, info.ModTime())
+	}
+}
+
 func TestPlayerLoadsCachedCoverAndLyrics(t *testing.T) {
 	audioData, err := os.ReadFile("testdata/seek.mp3")
 	if err != nil {
@@ -705,6 +751,7 @@ func TestLoadSkippingPausedAndErrorClassification(t *testing.T) {
 	}
 	dir := t.TempDir()
 	c := NewCache(dir, 10<<20)
+	t.Cleanup(c.Wait)
 	st := &qqmusic.Stream{Size: int64(len(audioData)), Level: "standard", Type: "mp3"}
 	f := c.part(st)
 	if f == nil {
@@ -759,7 +806,7 @@ func TestLoadSkippingPausedAndErrorClassification(t *testing.T) {
 				At:       0,
 				Position: 47000,
 			})
-			drain(t, ch, func() bool { return !p.Loading() && synced > 0 })
+			drain(t, ch, func() bool { return !p.Loading() && synced > 0 && p.lyricsLoaded })
 			if calls != 1 {
 				t.Fatalf("paused Restore called songURL %d times, want 1", calls)
 			}
@@ -784,7 +831,7 @@ func TestLoadSkippingPausedAndErrorClassification(t *testing.T) {
 		if synced == 0 || !p.Loading() || !p.Playing() {
 			t.Fatal("playback intent was not published before the stream loaded")
 		}
-		drain(t, ch, func() bool { return !p.Loading() && synced > 0 })
+		drain(t, ch, func() bool { return !p.Loading() && synced > 0 && p.lyricsLoaded })
 		if calls != 1 {
 			t.Fatalf("PlayQueue with ErrLoginRequired called songURL %d times, want 1", calls)
 		}
@@ -799,8 +846,14 @@ func TestLoadSkippingPausedAndErrorClassification(t *testing.T) {
 	})
 
 	t.Run("active PlayQueue still skips per-track ErrUnavailable to next playable track", func(t *testing.T) {
+		firstLyricsDone := make(chan struct{})
 		calls := 0
-		songURL = func(context.Context, int64, string) (*qqmusic.Stream, error) {
+		songURL = func(ctx context.Context, _ int64, _ string) (*qqmusic.Stream, error) {
+			select {
+			case <-firstLyricsDone:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 			calls++
 			return nil, qqmusic.ErrUnavailable
 		}
@@ -809,8 +862,10 @@ func TestLoadSkippingPausedAndErrorClassification(t *testing.T) {
 		p.Cache = c
 		p.Quality = func() string { return "standard" }
 		p.PlayQueue(tracks, 0)
-		drain(t, ch, func() bool { return p.Ready() })
 		defer p.stop()
+		drain(t, ch, func() bool { return p.lyricsLoaded })
+		close(firstLyricsDone)
+		drain(t, ch, func() bool { return p.Ready() && p.lyricsLoaded })
 		if calls != 1 {
 			t.Fatalf("PlayQueue skipped wrong number of unavailable tracks: calls=%d, want 1", calls)
 		}

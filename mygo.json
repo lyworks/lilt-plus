@@ -2,19 +2,32 @@
   "name": "Lilt Plus",
   "identifier": "local.liltplus.player",
   "slug": "lilt-plus",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "publisher": "lyworks",
   "copyright": "Lilt Plus maintained by lyworks; original Lilt and contributors retain their rights.",
   "license": "AGPL-3.0",
   "out": "build/plus",
-  "resources": ["LICENSE", "THIRD_PARTY_NOTICES.md", "README.md"],
+  "resources": [
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md",
+    "README.md"
+  ],
   "macos": {
     "icon": "icon/AppIcon.icns",
     "minimumSystemVersion": "13.0"
   },
   "linux": {
     "comment": "第三方 QQ 音乐原生桌面客户端",
-    "categories": ["AudioVideo", "Audio", "Player"],
+    "categories": [
+      "AudioVideo",
+      "Audio",
+      "Player"
+    ],
     "webview": false
+  },
+  "updates": {
+    "publicKey": "BPGXmIwvEUUJmWhnokU+8bkme6hiXwQpE73Dg+5q+aQ=",
+    "github": "lyworks/lilt-plus",
+    "tagPrefix": "lilt-plus-v"
   }
 }

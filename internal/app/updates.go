@@ -50,9 +50,6 @@ type appUpdate struct {
 }
 
 func (a *app) startUpdateChecks() {
-	if isLiltPlus() {
-		return // The private build is updated by merging source, not installing upstream binaries.
-	}
 	const initialDelay = 10 * time.Second
 	a.update.timer = time.AfterFunc(initialDelay, func() {
 		mygo.RunOnMain(func() {
@@ -74,14 +71,6 @@ func (a *app) startUpdateChecks() {
 }
 
 func (a *app) checkForUpdates(manual bool) {
-	if isLiltPlus() {
-		if manual {
-			if err := mygo.Shell.OpenExternal(plusReleases); err != nil {
-				a.updateToast("无法打开 Lilt Plus 发布页面")
-			}
-		}
-		return
-	}
 	u := &a.update
 	if a.quitting || (!manual && !a.settings.autoCheckUpdates()) {
 		return
@@ -198,12 +187,13 @@ func (a *app) activateUpdate() {
 }
 
 func (a *app) postUpdate(fn func()) {
+	apply := a.action(fn)
 	if a.postFn != nil {
-		a.postFn(fn)
+		a.postFn(apply)
 	} else if a.win != nil {
 		a.win.Update(func() {
 			if !a.quitting {
-				fn()
+				apply()
 			}
 		})
 	}
@@ -218,9 +208,10 @@ func (a *app) showUpdateMain() {
 func (a *app) updateToast(message string) {
 	if a.settingsWin != nil && a.settingsWin.IsFocused() {
 		a.update.settingsToast = message
-		a.settingsWin.Invalidate()
+		a.refreshView()
 		return
 	}
 	a.showUpdateMain()
 	a.toast = message
+	a.refreshView()
 }
