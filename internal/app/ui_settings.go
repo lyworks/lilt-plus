@@ -495,10 +495,25 @@ func (a *app) settingsContent(c *ui.Context) {
 
 	group("关于与更新", func() {
 		if isLiltPlus() {
-			row("Lilt Plus "+mygo.App.Version(), "自定义版本 · 通过合并官方源码后重新编译更新", func() {
+			row("Lilt Plus "+mygo.App.Version(), "维护者："+plusMaintainer, func() {
+				ui.Button(c.Key("plus-about"), "关于").OnClick(showPlusAbout)
+			})
+			row("软件更新", "从 Lilt Plus 发布页面下载新版", func() {
 				services := c.Services()
-				ui.Button(c.Key("upstream-releases"), "官方版本").OnClick(func() {
-					services.OpenURL("https://github.com/Amamiya23/mygo-qyin/releases")
+				ui.Button(c.Key("check-updates"), "检查更新").OnClick(func() {
+					services.OpenURL(plusReleases)
+				})
+			})
+			row("项目主页", "lyworks/lilt-plus", func() {
+				services := c.Services()
+				ui.Button(c.Key("plus-homepage"), "打开").Label("打开项目主页").OnClick(func() {
+					services.OpenURL(plusRepository)
+				})
+			})
+			row("问题反馈", "", func() {
+				services := c.Services()
+				ui.Button(c.Key("feedback"), "打开").Label("打开问题反馈").OnClick(func() {
+					services.OpenURL(plusIssues)
 				})
 			})
 			return

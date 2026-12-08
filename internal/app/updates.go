@@ -76,7 +76,9 @@ func (a *app) startUpdateChecks() {
 func (a *app) checkForUpdates(manual bool) {
 	if isLiltPlus() {
 		if manual {
-			a.updateToast("Lilt Plus 请合并官方源码后重新编译更新")
+			if err := mygo.Shell.OpenExternal(plusReleases); err != nil {
+				a.updateToast("无法打开 Lilt Plus 发布页面")
+			}
 		}
 		return
 	}

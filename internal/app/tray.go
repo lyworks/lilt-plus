@@ -146,6 +146,9 @@ func (a *app) trayMenu() *mygo.Menu {
 		items = append(items, &mygo.MenuItem{Label: "菜单栏歌词", Type: mygo.MenuItemCheckbox, Checked: a.settings.MenuBarLyrics,
 			Click: run(func() { a.setMenuBarLyricsEnabled(!a.settings.MenuBarLyrics) })}, mygo.Separator())
 	}
+	if isLiltPlus() {
+		items = append(items, &mygo.MenuItem{Label: "关于" + name, Click: run(front(showPlusAbout))})
+	}
 	items = append(items,
 		&mygo.MenuItem{Label: "设置…", Click: run(front(a.openSettings))},
 		&mygo.MenuItem{Label: "检查更新…", Click: run(front(func() { a.checkForUpdates(true) }))},

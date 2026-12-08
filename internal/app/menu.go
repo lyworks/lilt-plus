@@ -24,6 +24,9 @@ func (a *app) setMenu() {
 		{Label: "设置…", Accelerator: "CmdOrCtrl+,", Click: run(a.openSettings)},
 		mygo.Separator(),
 	}
+	if isLiltPlus() {
+		appMenu[0] = &mygo.MenuItem{Label: "关于" + name, Click: run(showPlusAbout)}
+	}
 	// Services and hiding are macOS's alone. Elsewhere MyGo leaves their
 	// items out but keeps the separators around them, which then stack.
 	if runtime.GOOS == "darwin" {

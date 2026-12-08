@@ -3,6 +3,9 @@
   "identifier": "local.liltplus.player",
   "slug": "lilt-plus",
   "version": "0.6.1",
+  "publisher": "lyworks",
+  "copyright": "Lilt Plus maintained by lyworks; original Lilt and contributors retain their rights.",
+  "license": "AGPL-3.0",
   "out": "build/plus",
   "resources": ["LICENSE", "THIRD_PARTY_NOTICES.md", "README.md"],
   "macos": {
