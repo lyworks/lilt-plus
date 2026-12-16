@@ -107,7 +107,7 @@ func (a *app) wallPane(tr *qqmusic.Track, art *artwork, accent s.Color, w, h flo
 	// Up into the frost, covers blur more and more and fade into the
 	// backdrop, painted again over them, opaque by the frost's top: there
 	// it shows what shows above it, so that no edge does.
-	a.npRise(ui.Box().Key("wall-frost"), 2).Style(s.Position(s.Absolute), s.Top(wallY), s.Left(0), s.Right(0), s.Height(frost)).PassThrough(true).
+	a.followBackdrop(a.npRise(ui.Box().Key("wall-frost"), 2)).Style(s.Position(s.Absolute), s.Top(wallY), s.Left(0), s.Right(0), s.Height(frost)).PassThrough(true).
 		Material(glass.Blur{Radius: 16, Mask: &ui.LinearGradient{From: radixInk, To: s.Transparent, Angle: 180}}).
 		Draw(func(p *ui.Painter, r ui.Rect) {
 			a.backdropOver(p, ui.Rect{W: w, H: h}, r, func(t float32) float32 {
@@ -116,7 +116,7 @@ func (a *app) wallPane(tr *qqmusic.Track, art *artwork, accent s.Color, w, h flo
 		})
 	// Down under the controls, they blur and fade most of the way, for
 	// the controls to read over them.
-	a.npRise(ui.Box().Key("wall-foot"), 2).Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0), s.Height(foot)).PassThrough(true).
+	a.followBackdrop(a.npRise(ui.Box().Key("wall-foot"), 2)).Style(s.Position(s.Absolute), s.Left(0), s.Right(0), s.Bottom(0), s.Height(foot)).PassThrough(true).
 		Material(glass.Blur{Radius: 14, Mask: &ui.LinearGradient{From: radixInk, To: s.Transparent, Angle: 0}}).
 		Draw(func(p *ui.Painter, r ui.Rect) {
 			a.backdropOver(p, ui.Rect{W: w, H: h}, r, func(t float32) float32 { return 0.7 * smoothstep(0, 0.9, t) })
@@ -137,10 +137,16 @@ func (a *app) wallSong(tr *qqmusic.Track, art *artwork, top, h float32) {
 		size := h - 48
 		fly := ui.Box().Key("wall-cover-morph").Style(s.Width(size), s.Height(size))
 		a.npMorph(fly).Children(func() {
-			cov := ui.Box().Key(coverKey{tr.ID, 0}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(func() float32 { return a.npRadius(c, 16, size) }),
-				s.Overflow(s.Clip), s.Background(white.Alpha(0.08)), s.Shadow(s.BoxShadow{Y: 24, Blur: 50, Spread: -12, Color: radixInk.Alpha(0.55)}))
+			radius := ui.NewMemo(func() float32 { return a.npRadius(c, 16, size) })
+			bmp := bitmap(art)
+			cov := ui.Box().Key(coverKey{tr.ID, 0}).Style(s.Width(s.Fill), s.Height(s.Fill), s.Radius(radius.Get),
+				s.Shadow(s.BoxShadow{Y: 24, Blur: 50, Spread: -12, Color: radixInk.Alpha(0.55)}))
+			in := artIn(cov, bmp)
+			if in < 1 {
+				cov.Style(s.Background(white.Alpha(0.08)))
+			}
 			a.npBreathe(cov, func() float32 { a.viewRevision(); return lerp(0.92, 1, b2f(pl.Playing())) })
-			cov.Children(func() { artImage(bitmap(art), 0, artIn(cov, bitmap(art))) })
+			cov.Children(func() { artImage(bmp, radius.Get, in) })
 		})
 		a.npRise(ui.Column().Style(s.Width(440), s.Shrink(1), s.MinWidth(0), s.Gap(4)), 1).Children(func() {
 			ui.DynamicOn(func() string { a.viewRevision(); return pl.Radio() }, func(radio string) {
@@ -149,12 +155,20 @@ func (a *app) wallSong(tr *qqmusic.Track, art *artwork, top, h float32) {
 				}
 			})
 			ui.Row().Style(s.Gap(8), s.Align(s.Center)).Children(func() {
-				ui.Text(tr.Name).Style(s.FontSize(26), s.FontWeight(800), s.LetterSpacing(-0.4), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
+				musicText(tr.Name).Style(s.FontSize(26), s.FontWeight(800), s.LetterSpacing(-0.4), s.SingleLine(true), s.Shrink(1), s.MinWidth(0))
 				a.likeButton(tr, 20, white.Alpha(0.7), mediaSurface)
 				a.songMenu(tr, 20, white.Alpha(0.7), mediaSurface).Style(s.Margin(0, -8, 0, 0))
 			})
 			a.artistLinks(tr, white.Alpha(0.6), white, true).Style(s.FontSize(14), s.SingleLine(true))
 			position := a.playbackPosition()
+			var langCache lyricLanguageCache
+			type wallLyricStyle struct{ font, lang string }
+			lyricStyle := ui.NewMemo(func() wallLyricStyle {
+				a.viewRevision()
+				lines, _ := pl.Lyrics()
+				lang := langCache.get(lines)
+				return wallLyricStyle{a.originalLyricsFont(lang, a.lyricsFamily(c)), lang}
+			})
 			stanza := ui.NewMemo(func() [2]string {
 				a.viewRevision()
 				lines, _ := pl.Lyrics()
@@ -168,9 +182,11 @@ func (a *app) wallSong(tr *qqmusic.Track, art *artwork, top, h float32) {
 				}
 				return result
 			})
-			ui.Text(func() string { return stanza.Get()[0] }).Style(s.FontSize(17), s.FontWeight(700), s.TextColor(white.Alpha(0.85)),
+			lyricFont := func() string { return lyricStyle.Get().font }
+			lyricLang := func() string { return lyricStyle.Get().lang }
+			ui.Text(func() string { return stanza.Get()[0] }).Lang(lyricLang).Style(s.Font(lyricFont), s.FontSize(17), s.FontWeight(700), s.TextColor(white.Alpha(0.85)),
 				s.MaxLines(2), s.Margin(14, 0, 0, 0), s.Invisible(func() bool { return stanza.Get()[0] == "" }))
-			ui.Text(func() string { return stanza.Get()[1] }).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(white.Alpha(0.38)), s.SingleLine(true))
+			ui.Text(func() string { return stanza.Get()[1] }).Lang(lyricLang).Style(s.Font(lyricFont), s.FontSize(14), s.FontWeight(600), s.TextColor(white.Alpha(0.38)), s.SingleLine(true))
 		})
 	})
 }
@@ -179,9 +195,27 @@ func (a *app) wallSong(tr *qqmusic.Track, art *artwork, top, h float32) {
 // window's foot, w×h, its first row top down from the area's top and its
 // last foot above its foot, frost the height of the frost over its top.
 func (a *app) wall(y, w, h, top, foot, frost float32) {
+	// Queue edits replace the slice or append to it. Keep the surrounding
+	// controls mounted, and restore the wall's pan when its layout changes.
+	type queueLayout struct {
+		first *qqmusic.Track
+		count int
+	}
+	ui.DynamicOn(func() queueLayout {
+		a.viewRevision()
+		queue := a.pl.Queue()
+		if len(queue) == 0 {
+			return queueLayout{}
+		}
+		return queueLayout{&queue[0], len(queue)}
+	}, func(queueLayout) {
+		a.wallGrid(y, w, h, top, foot, frost, a.pl.Queue())
+	})
+}
+
+func (a *app) wallGrid(y, w, h, top, foot, frost float32, queue []qqmusic.Track) {
 	c := ui.Current()
 	pl, ws := a.pl, &a.wallState
-	queue := pl.Queue()
 	l := layWall(len(queue), w, h, top, foot)
 	playing := func() int {
 		a.viewRevision()
@@ -222,18 +256,18 @@ func (a *app) wall(y, w, h, top, foot, frost float32) {
 			s.X(func() float32 { return pan.Get().X }), s.Y(func() float32 { return pan.Get().Y })).
 			Draggable(offset, ui.DraggableOptions{Bounds: &bounds, Snap: func(p ui.Point) ui.Point { return p },
 				Animation: wallGlide, Shown: shown, Dragging: held})
-		rows := make(map[int]ui.Element)
+		rowOffsets := make(map[int]func() float32)
 		pick := func(x, y float32) int {
 			above := ui.Untrack(position).Y + y
-			if held.Peek() || x < 0 || y < 0 || above <= frost/2 || above >= h-foot {
+			if held.Peek() || y < 0 || above <= frost/2 || above >= h-foot {
 				return -1
 			}
 			row := int(y / wallPitch)
 			if y-float32(row)*wallPitch >= wallTile {
 				return -1
 			}
-			if el := rows[row]; el.Valid() {
-				x -= el.Bounds().X - plane.Bounds().X
+			if offset := rowOffsets[row]; offset != nil {
+				x -= offset()
 			}
 			col := int(math.Floor(float64(x / wallPitch)))
 			index := row*l.cols + col
@@ -242,12 +276,21 @@ func (a *app) wall(y, w, h, top, foot, frost float32) {
 			}
 			return -1
 		}
-		plane.OnPointerMove(func(x, y float32) { hover.Set(pick(x, y)) }).
-			OnHover(func(in bool) {
-				if !in {
-					hover.Set(-1)
-				}
-			}).
+		// Map from the wall to the plane, whose scroll and drag offsets
+		// move the covers within the wall.
+		active.OnPointerMove(func(x, y float32) {
+			px, py, ok := plane.WindowToLocal(active.LocalToWindow(x, y))
+			if !ok {
+				hover.Set(-1)
+				return
+			}
+			hover.Set(pick(px, py))
+		})
+		plane.OnHover(func(in bool) {
+			if !in {
+				hover.Set(-1)
+			}
+		}).
 			OnPointer(func(ev ui.PointerEvent) {
 				if ev.Button != 0 {
 					return
@@ -274,7 +317,21 @@ func (a *app) wall(y, w, h, top, foot, frost float32) {
 			}))
 		// Widen the retained range by the sway so a tile can move into
 		// view without needing to mount midway through that animation.
-		type visibleRows struct{ first, last int }
+		type visibleRange struct{ first, last int }
+		rows := ui.NewMemo(func() visibleRange {
+			y := position().Y
+			return visibleRange{
+				max(0, int(math.Floor(float64((-y+frost*0.1)/wallPitch)))),
+				min(l.rows-1, int(math.Floor(float64((h-y)/wallPitch)))),
+			}
+		})
+		columns := ui.NewMemo(func() visibleRange {
+			x := position().X
+			return visibleRange{
+				max(0, int(math.Floor(float64((-x-wallSway)/wallPitch)))),
+				min(l.cols-1, int(math.Floor(float64((w-x+wallSway)/wallPitch)))),
+			}
+		})
 		now := ui.NewSignal(c.Now())
 		var stop func()
 		var swayTick func()
@@ -300,11 +357,7 @@ func (a *app) wall(y, w, h, top, foot, frost float32) {
 		})
 		plane.Children(func() {
 			rowNumbers := func() []int {
-				pos := position()
-				v := visibleRows{
-					max(0, int(math.Floor(float64((-pos.Y+frost*0.1)/wallPitch)))),
-					min(l.rows-1, int(math.Floor(float64((h-pos.Y)/wallPitch)))),
-				}
+				v := rows.Get()
 				rows := make([]int, 0, max(0, v.last-v.first+1))
 				for i := v.first; i <= v.last; i++ {
 					rows = append(rows, i)
@@ -321,15 +374,14 @@ func (a *app) wall(y, w, h, top, foot, frost float32) {
 				}, ui.Animation{Duration: wallSwayHalf, Ease: ui.EaseInOut})
 				row := ui.Box().Key(wallRow(r)).Style(s.Position(s.Absolute), s.Top(float32(r)*wallPitch), s.Left(0),
 					s.Width(float32(l.cols)*wallPitch), s.Height(wallTile), s.X(left.Get))
-				rows[r] = row
-				ui.OnCleanup(func() { delete(rows, r) })
+				rowOffsets[r] = left.Peek
+				ui.OnCleanup(func() { delete(rowOffsets, r) })
 				row.Children(func() {
 					ui.For(func() []int {
-						pos := position()
-						c0 := max(0, int(math.Floor(float64((-pos.X-wallSway)/wallPitch))))
-						c1 := min(l.cols-1, int(math.Floor(float64((w-pos.X+wallSway)/wallPitch))))
+						v := columns.Get()
+						c0, c1 := v.first, min(v.last, len(queue)-1-r*l.cols)
 						cols := make([]int, 0, max(0, c1-c0+1))
-						for col := c0; col <= c1 && r*l.cols+col < len(queue); col++ {
+						for col := c0; col <= c1; col++ {
 							cols = append(cols, col)
 						}
 						return cols
@@ -395,9 +447,9 @@ func (a *app) wallTile(tr *qqmusic.Track, i int, x float32, playing, hovered, pr
 			ui.Column().Key("caption").Style(fullPlaybackLayer(), s.Radius(12), s.Padding(8), s.Gap(1), s.Justify(s.End),
 				s.TextColor(white), ui.GradientFill(ui.LinearGradient{From: radixInk.Alpha(0.78), To: s.Transparent, Angle: 0})).
 				PassThrough(true).Children(func() {
-				ui.Text(tr.Name).Style(s.FontSize(12), s.FontWeight(700), s.SingleLine(true))
+				musicText(tr.Name).Style(s.FontSize(12), s.FontWeight(700), s.SingleLine(true))
 				if names := tr.ArtistNames(); names != "" {
-					ui.Text(names).Style(s.FontSize(10.5), s.TextColor(white.Alpha(0.7)), s.SingleLine(true))
+					musicText(names).Style(s.FontSize(10.5), s.TextColor(white.Alpha(0.7)), s.SingleLine(true))
 				}
 			})
 		})

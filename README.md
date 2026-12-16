@@ -1,6 +1,6 @@
 # Lilt Plus
 
-Lilt Plus 是 [Lilt（Amamiya23/Lilt）](https://github.com/Amamiya23/Lilt) 的独立派生版本，由 Ly 维护，基于上游 v0.6.1，重点优化 macOS 菜单栏歌词及播放交互。
+Lilt Plus 是 [Lilt（Amamiya23/Lilt）](https://github.com/Amamiya23/Lilt) 的独立派生版本，由 Ly 维护，基于上游 v0.7.0，重点优化 macOS 菜单栏歌词及播放交互。
 
 本项目保留上游的 Go 原生界面、播放器和 QQ 音乐服务接入。Plus 可与原版独立安装，采用独立应用标识与配置目录。
 
@@ -15,39 +15,39 @@ Lilt Plus 是 [Lilt（Amamiya23/Lilt）](https://github.com/Amamiya23/Lilt) 的�
 
 ## 当前状态
 
-- 本分支源码版本 0.6.2，基于上游 v0.6.1；已通过内部模块回归测试及 Apple Silicon Mac 本地构建与实机验收。实际发布状态以本仓库 Release 为准。
-- 已修复：菜单栏播放、暂停及收藏按钮无法通过触控板轻触正常操作的问题。
-- Plus 菜单栏功能面向 macOS；Windows x64 已通过交叉编译，尚未进行 Windows 真机验收。
-- 0.6.2 接入独立签名 OTA 更新；旧版预发行客户端需手动安装支持 OTA 的版本。完整升级流程仍待实际验证，详见 [项目状态](PROJECT-STATE.md)。
+- 本分支源码版本 0.7.0，基于上游 Lilt v0.7.0 和 MyGo beta.13。同步与验收状态见 [项目状态](PROJECT-STATE.md)。
+- Plus 菜单栏歌词面向 macOS。下载已发布版本请查看 [Lilt Plus Release](https://github.com/lyworks/lilt-plus/releases)。
+- Plus 使用独立签名 OTA 更新。旧版预发行客户端需要先手动安装支持 OTA 的版本。
 
 ## 上游项目功能
 
-![上游 Lilt 界面截图](assets/image.png)
+![上游 Lilt 界面截图](assets/screenshot.png)
 
 - QQ / 微信扫码登录
-- 每日推荐、个性化歌曲货架、推荐歌单、排行榜、我的歌单
-- 已购单曲与数字专辑
+- 每日推荐、个性化歌曲、推荐歌单、歌单广场、排行榜、我的歌单
 - 搜索单曲、歌手、专辑，支持搜索联想
-- 在线播放受支持的音乐，支持 Hi-Res FLAC 音源与自动音质降级
-- LRC 歌词与同步翻译，正在播放页的「律动」视图与歌曲评论
-- macOS 刘海播放器：在屏幕顶部刘海处显示迷你播放器，悬停展开
+- 在线播放受支持的音乐，支持音质切换
 - 音量平衡模式，减小不同歌曲之间的音量差异
-- 桌面歌词：拖拽定位、锁定后鼠标穿透；Linux Wayland 支持 layer-shell 定位
+- 外部歌词：桌面歌词、Windows任务栏歌词、macOS 刘海屏歌词
 
 > 未登录可浏览和播放 QQ 允许匿名收听的歌曲。左下角「登录 QQ 音乐」可选择使用手机 QQ 或微信扫码。会员与版权权限由 QQ 音乐服务决定。
 
 ## 构建
 
-需要 Go 1.27.3+，无需 C 工具链。
+需要 Go 1.27.3+，纯 Go 构建，无需 C 工具链。`vendor/` 已包含固定版本的依赖及本地补丁，可直接构建。
 
-依赖已固定在 `vendor/`；更新依赖后运行 `go mod vendor`。
+更新依赖或运行 `go mod vendor` 后，必须在项目根目录运行 `go run ./scripts/vendor-patches apply`，重建 `vendor/` 并重新应用 MyGo 和 FLAC 补丁，否则可能编译失败。只读校验用 `go run ./scripts/vendor-patches check`。详见[本地补丁说明](patches/README.md)。
 
 ```bash
-go tool mygo dev     # 开发模式运行
-go tool mygo build -platform darwin/arm64   # Apple Silicon Mac，打包到 build/plus/
-go test -count=1 ./internal/...             # 运行回归测试
-go tool mygo vet .
+go tool mygo dev                                             # 开发模式运行
+go tool mygo build                                           # 构建当前平台到 build/plus/
+go tool mygo build -skip-installer -platform windows/amd64   # Windows 仅生成可执行文件（跳过 NSIS 安装包）
+go tool mygo build -platform darwin/arm64,linux/amd64        # 指定目标平台（支持 windows/darwin/linux 的 amd64/arm64）
+go test ./internal/...                                       # 运行测试
+go tool mygo vet .                                           # 静态检查
 ```
+
+> 说明：Windows 完整安装器需要 NSIS（Windows 上构建会自动下载，Linux 交叉构建需先安装 `nsis`）；macOS 的 `.dmg` 打包与签名需在 macOS 环境下执行。
 
 ## 致谢
 

@@ -47,18 +47,20 @@ func (a *app) dailyArt(now time.Time, size float32) {
 func (a *app) dailyCard(now time.Time, allowHover func() bool) {
 	c := ui.Current()
 	songs := a.daily
-	if len(songs) == 0 {
+	if a.profile == nil || len(songs) == 0 {
 		return
 	}
 	// The catalog mounts a new layout when the window size changes.
 	w := c.Size().Peek().Width
 	inner := w - sidebarWidth - 2*pagePad
-	still := c.Preferences().ReduceMotion
+	still := func() bool { return c.Preferences().ReduceMotion }
 
 	card := ui.ButtonBase().Key("daily").Style(style.Height(dailyHeight), style.Radius(dailyRadius), style.TextColor(white)).FocusRing(false).Label("每日推荐")
+	ui.OnCleanup(a.dailyBackdrop.release)
 	pointer := ui.NewSignal(false)
 	card.OnHover(pointer.Set)
-	hovered := func() bool { return pointer.Get() && allowHover() }
+	hover := ui.NewMemo(func() bool { return pointer.Get() && allowHover() })
+	hovered := hover.Get
 	ours, playing := a.dailyPlaying()
 
 	art := ui.NewMemo(func() [3]*artwork {
@@ -86,12 +88,13 @@ func (a *app) dailyCard(now time.Time, allowHover func() bool) {
 		return style.BoxShadow{Y: 14 + 8*v, Blur: 34 + 12*v, Spread: -14, Color: a.pal.cardShade}
 	}))
 	lit := ui.AnimateTo(func() float32 {
+		in := hovered()
 		switch {
 		case playing:
 			return 1
 		case ours:
 			return 0.55
-		case hovered():
+		case in:
 			return 0.35
 		}
 		return 0
@@ -100,18 +103,20 @@ func (a *app) dailyCard(now time.Time, allowHover func() bool) {
 	// The record: tucked in, out a little under the pointer, out while it
 	// plays.
 	out := ui.AnimateTo(func() float32 {
+		in := hovered()
 		if ours {
 			return 1
 		}
-		return 0.6 * b2f(hovered())
+		return 0.6 * b2f(in)
 	}, ui.Animation{Spring: ui.SpringOptions{Duration: 700 * time.Millisecond, Bounce: 0.25}})
 	showStack, showPicks, showDay := inner >= 620, inner >= 1040, inner >= 900
 
 	card.Children(func() {
 		background := ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0)).PassThrough(true).Draw(func(p *ui.Painter, r ui.Rect) {
-			in := pointer.Peek() && allowHover()
+			in := hover.Peek()
+			reduced := p.Preferences().ReduceMotion
 			turn := 0.0
-			if !still {
+			if !reduced {
 				if playing {
 					turn = 1
 				} else if in {
@@ -127,10 +132,11 @@ func (a *app) dailyCard(now time.Time, allowHover func() bool) {
 			if showStack {
 				cx = r.X + r.W - dailyPadX - stackWidth + sleeveLeft + sleeveSize/2 + recordOut(out.Peek())
 			}
-			a.drawDailyBackdrop(p, r, now, still, playing, in, backdrop(art.Peek()[0]),
+			a.drawDailyBackdrop(p, r, now, reduced, playing, in, backdrop(art.Peek()[0]),
 				colors[0].Peek(), colors[1].Peek(), colors[2].Peek(), colors[3].Peek(), cx, float32(spin.angle), lit.Peek(), showDay)
 		})
 		ui.Effect(func() {
+			still()
 			hovered()
 			out.Get()
 			lit.Get()
@@ -144,21 +150,16 @@ func (a *app) dailyCard(now time.Time, allowHover func() bool) {
 			ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(6)).Children(func() {
 				ui.Textf("%d月%d日 %s · %s", now.Month(), now.Day(), weekday(now), a.dailyNote()).Style(style.FontSize(12), style.FontWeight(600), style.LetterSpacing(0.3), style.TextColor(white.Alpha(0.68)), style.MaxLines(1))
 				ui.Text("每日推荐").Style(style.FontSize(32), style.FontWeight(800), style.LetterSpacing(-0.8), style.LineHeight(1.15))
-				ui.Text(dailyArtists(songs)).Style(style.FontSize(13), style.TextColor(white.Alpha(0.82)), style.MaxLines(1))
+				ui.Spans(dailyArtistSpans(songs)).Style(style.FontSize(13), style.TextColor(white.Alpha(0.82)), style.MaxLines(1))
 				ui.Row().Style(style.Gap(10), style.Margin(12, 0, 0, 0)).Children(func() {
 					a.dailyPlayButton(songs, ours, playing)
-					if a.profile == nil {
-						pillButton(iconUser, "登录", white.Alpha(0.16), white).OnClick(a.action(func() {
-							a.openLogin()
-						}))
-					}
 				})
 			})
 			if showPicks {
 				a.dailyPicks(songs, allowHover)
 			}
 			if showStack {
-				a.dailyStack(songs, func() bool { return hovered() && !still }, out)
+				a.dailyStack(songs, func() bool { return hovered() && !still() }, out)
 			}
 		})
 	})
@@ -311,6 +312,29 @@ type dailyBackdropCache struct {
 	last   time.Time
 	at     time.Time
 	sheen  dailySheenState
+	day    dailyDayLayout
+}
+
+// release drops the cached shader canvas when the daily card unmounts or the
+// window is hidden, so its GPU render target does not linger off-screen.
+func (bd *dailyBackdropCache) release() {
+	bd.canvas = nil
+	bd.key.art = nil
+}
+
+type dailyDayLayout struct {
+	day    int
+	font   string
+	layout *ui.TextLayout
+}
+
+func (d *dailyDayLayout) get(day int, font string) *ui.TextLayout {
+	if d.layout == nil || d.day != day || d.font != font {
+		d.day, d.font = day, font
+		d.layout = ui.ShapeRichText([]ui.Span{{Text: fmt.Sprint(day)}},
+			style.Of(style.Font(font), style.FontSize(224), style.FontWeight(800), style.LetterSpacing(-12), style.FontFeatures("tnum")), 0)
+	}
+	return d.layout
 }
 
 // dailySheenState survives view rebuilds and lets a departing highlight fade in place.
@@ -453,8 +477,8 @@ func (a *app) drawDailyBackdrop(p *ui.Painter, r ui.Rect, now time.Time, still, 
 		p.Image(bd.canvas.Bitmap(), r, ui.FillBox)
 		drawDailyRipples(p, r, cx, cy, angle, c2.Mix(white, 0.55), 0.045)
 		if showDay {
-			day := ui.Span{Text: fmt.Sprint(now.Day()), Style: style.Of(style.FontSize(224), style.FontWeight(800), style.LetterSpacing(-12), style.FontFeatures("tnum"), style.TextColor(white.Alpha(0.048)))}
-			p.RichText(r.X+dailyPadX+292, r.Y+r.H*0.23, 0, day)
+			day := bd.day.get(now.Day(), p.Theme().Font)
+			p.Text(day, r.X+dailyPadX+292, r.Y+r.H*0.23, white.Alpha(0.048))
 		}
 		if sheening {
 			dailySheenShader().Draw(p, r, shader.Options{Uniforms: map[string]any{"Position": float32(bd.sheen.pos), "Opacity": float32(bd.sheen.alpha)}})
@@ -514,8 +538,9 @@ func (s *spinState) step(now time.Time, to float64) bool {
 	return s.speed > 0
 }
 
-// dailyArtists names the first few singers of songs, and how many songs.
-func dailyArtists(songs []qqmusic.Track) string {
+// dailyArtistSpans names the first few singers of songs, keeping the trailing
+// Chinese count in the default font even when the last singer is Japanese or Korean.
+func dailyArtistSpans(songs []qqmusic.Track) []ui.Span {
 	var names []string
 	seen := map[string]bool{}
 	for i := range songs {
@@ -533,9 +558,10 @@ func dailyArtists(songs []qqmusic.Track) string {
 		}
 	}
 	if len(names) == 0 {
-		return fmt.Sprintf("今日 %d 首", len(songs))
+		return []ui.Span{{Text: fmt.Sprintf("今日 %d 首", len(songs))}}
 	}
-	return fmt.Sprintf("%s 等 %d 首", strings.Join(names, "、"), len(songs))
+	spans := musicSpans(strings.Join(names, "、"), false)
+	return append(spans, ui.Span{Text: fmt.Sprintf(" 等 %d 首", len(songs))})
 }
 
 // dailyPlayButton plays the day's songs; while they play it says so, its
@@ -620,7 +646,7 @@ func (a *app) dailyPicks(songs []qqmusic.Track, allowHover func() bool) {
 					})
 				})
 				ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(1)).Children(func() {
-					ui.Text(tr.Name).Style(style.FontSize(13), style.FontWeight(600), style.MaxLines(1))
+					musicText(tr.Name).Style(style.FontSize(13), style.FontWeight(600), style.MaxLines(1))
 					a.artistLinks(tr, white.Alpha(0.64), white).Style(style.FontSize(11.5), style.MaxLines(1))
 				})
 			})
@@ -749,14 +775,39 @@ func (a *app) dailyBlurb() string {
 	return "根据你的音乐口味生成"
 }
 
+// Keep the date with the songs while an overnight refresh is pending or offline.
+func (a *app) dailyCardDate(now time.Time) time.Time {
+	if len(a.daily) > 0 && !a.homeCache.dailyAt.IsZero() {
+		return a.homeCache.dailyAt.In(beijing)
+	}
+	return now.In(beijing)
+}
+
+// A page left open across midnight receives no navigation or focus event.
+func (a *app) watchDailyRollover() {
+	c := ui.Current()
+	var cancel func()
+	var schedule func()
+	schedule = func() {
+		now := c.Now()
+		cancel = c.After(beijingMidnight(now).AddDate(0, 0, 1).Sub(now), func() {
+			schedule()
+			a.freshenHome()
+		})
+	}
+	schedule()
+	ui.OnCleanup(func() { cancel() })
+}
+
 func (a *app) dailyPage() {
+	a.watchDailyRollover()
 	c := ui.Current()
 	loading := len(a.daily) == 0
 	if loading && !a.homeLoading {
 		a.centered("暂时没有推荐", a.loadHome)
 		return
 	}
-	now := c.Now()
+	now := a.dailyCardDate(c.Now())
 	songs := a.daily
 	s := a.pageShimmer()
 	header := func() {

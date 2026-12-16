@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"lilt/internal/player"
 	"lilt/internal/qqmusic"
 )
 
@@ -28,6 +29,49 @@ func queuePopupApp(n int) *app {
 		a.pl.SetLyrics(nil)
 	}
 	return a
+}
+
+// Clicking transport modes refreshes bound controls immediately while the current track keeps playing.
+func TestTransportModesRefreshDuringPlayback(t *testing.T) {
+	a := queuePopupApp(4)
+	track := a.pl.Current()
+	a.pl.Hold(30 * time.Second)
+	tt := ui.NewTester(a.view, 1180, 700)
+	click := func(label string) {
+		t.Helper()
+		before := a.viewRevision()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		if a.viewRevision() == before {
+			t.Fatalf("clicking %q did not refresh the bound transport", label)
+		}
+		if !a.pl.Playing() || a.pl.Current().ID != track.ID || a.pl.Position() != 30*time.Second {
+			t.Fatalf("clicking %q interrupted the current track", label)
+		}
+	}
+	click("随机播放")
+	if !a.pl.Shuffle() {
+		t.Fatal("the shuffle button did not enable shuffle")
+	}
+	for _, want := range []player.RepeatMode{player.RepeatAll, player.RepeatOne, player.RepeatOff} {
+		click("循环")
+		if got := a.pl.Repeat(); got != want {
+			t.Fatalf("repeat mode = %v, want %v", got, want)
+		}
+	}
+	if err := tt.Click("播放列表"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	order, _ := a.pl.PlayOrder()
+	for i := 1; i < len(order); i++ {
+		previous := find(t, tt, a.pl.Queue()[order[i-1]].Name)
+		next := find(t, tt, a.pl.Queue()[order[i]].Name)
+		if next.Y <= previous.Y {
+			t.Fatalf("queue view does not follow the shuffled play order %v", order)
+		}
+	}
 }
 
 // The queue opens over the current page and closes through its button, Escape and outside presses.
@@ -318,7 +362,7 @@ func TestQueueRenameAndContextMenuRemove(t *testing.T) {
 			t.Fatalf("floating queue texts mismatch: %q", tt.Texts())
 		}
 
-		// Check Now Playing tabs for both song and episode.
+		// Check the Now Playing queue tab.
 		a.queueOpen = false
 		a.nowPlaying = true
 		a.refreshView()
@@ -328,13 +372,6 @@ func TestQueueRenameAndContextMenuRemove(t *testing.T) {
 			t.Fatalf("now playing song tabs mismatch: %q", tt.Texts())
 		}
 
-		a.pl.Cue([]qqmusic.Track{{ID: 901, ProgramID: 55, Name: "测试播客单集", Duration: 180000}})
-		a.pl.SetLyrics(nil)
-		a.refreshView()
-		tt.Frame()
-		if tt.HasText("待播清单") || !tt.HasText("播放列表") {
-			t.Fatalf("now playing episode tabs mismatch: %q", tt.Texts())
-		}
 	})
 
 	for _, surface := range []string{"popover", "nowplaying"} {
@@ -346,7 +383,6 @@ func TestQueueRenameAndContextMenuRemove(t *testing.T) {
 				{ID: 1, Name: "第一首", Duration: 200000},
 				{ID: 2, Name: "第二首", Duration: 200000},
 				{ID: 2, Name: "第二首重复", Duration: 200000},
-				{ID: 3, ProgramID: 88, PodcastID: 9, Name: "播客节目", Duration: 200000},
 			})
 			a.pl.SetLyrics(nil)
 			a.pl.Hold(18 * time.Second)
@@ -380,21 +416,11 @@ func TestQueueRenameAndContextMenuRemove(t *testing.T) {
 				t.Fatalf("%v; menu=%q", err, tt.Menu())
 			}
 			tt.Frame()
-			if a.pl.Current() == nil || a.pl.Current().ID != 1 || len(a.pl.Queue()) != 3 || !a.pl.Playing() {
+			if a.pl.Current() == nil || a.pl.Current().ID != 1 || len(a.pl.Queue()) != 2 || !a.pl.Playing() {
 				t.Fatalf("removing duplicate track disrupted playback: cur=%v len=%d playing=%v", a.pl.Current(), len(a.pl.Queue()), a.pl.Playing())
 			}
 			if a.pl.Queue()[1].Name != "第二首" {
 				t.Fatalf("removed wrong duplicate track: queue=%+v", a.pl.Queue())
-			}
-
-			// Remove podcast episode (ProgramID != 0) via right-click menu.
-			rightClickRow("播客节目")
-			if err := tt.ChooseMenuItem("移除歌曲"); err != nil {
-				t.Fatalf("podcast episode missing 移除歌曲: %v; menu=%q", err, tt.Menu())
-			}
-			tt.Frame()
-			if len(a.pl.Queue()) != 2 || a.pl.Current().ID != 1 {
-				t.Fatalf("removing podcast episode failed: cur=%v len=%d", a.pl.Current(), len(a.pl.Queue()))
 			}
 
 			// Remove the current track: advances to "第二首".

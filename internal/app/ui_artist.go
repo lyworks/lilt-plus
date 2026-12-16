@@ -13,34 +13,26 @@ import (
 
 // artistLinks shows a track's artists as its credits read, each a link to
 // their page in color, brightening to hover under the pointer, and then,
-// with album, a link to its album. An artist NetEase has no page for,
-// credited by name alone, is plain text. An episode's host and podcast,
-// in its artists' and album's place, link to the podcast's page.
+// with album, a link to its album. Artists credited by name alone appear
+// as plain text.
 func (a *app) artistLinks(tr *qqmusic.Track, color, hover style.Color, album ...bool) ui.Element {
-	podcast := route{page: pagePodcast, id: tr.PodcastID}
 	return ui.RichText(func() {
 		for i, ar := range tr.Artists {
 			if i > 0 {
 				ui.Text(", ")
 			}
-			switch {
-			case tr.PodcastID != 0:
-				a.link(ar.Name, color, hover, podcast)
-			case ar.ID != 0:
+			if ar.ID != 0 {
 				a.link(ar.Name, color, hover, route{page: pageArtist, id: ar.ID})
-			default:
-				ui.Text(ar.Name)
+			} else {
+				musicText(ar.Name)
 			}
 		}
 		if len(album) > 0 && album[0] && tr.Album.Name != "" {
 			ui.Text(" — ")
-			switch {
-			case tr.PodcastID != 0:
-				a.link(tr.Album.Name, color, hover, podcast)
-			case tr.Album.ID != 0:
+			if tr.Album.ID != 0 {
 				a.link(tr.Album.Name, color, hover, route{page: pageAlbum, id: tr.Album.ID})
-			default:
-				ui.Text(tr.Album.Name)
+			} else {
+				musicText(tr.Album.Name)
 			}
 		}
 	}).Style(style.TextColor(color))
@@ -48,7 +40,11 @@ func (a *app) artistLinks(tr *qqmusic.Track, color, hover style.Color, album ...
 
 // link is text in a RichText that opens a page.
 func (a *app) link(text string, color, hover style.Color, r route) {
-	ui.Link(text, "").Style(style.TextColor(color), style.Hover(style.TextColor(hover))).
+	link := ui.Link(text, "")
+	if font := musicFont(musicLanguage(text)); font != "" {
+		link.Style(style.Font(font))
+	}
+	link.Style(style.TextColor(color), style.Hover(style.TextColor(hover))).
 		OnClick(func() { a.openPage(r) })
 }
 
@@ -114,6 +110,7 @@ func (a *app) artist(id int64) *artistData {
 		d = &artistData{}
 		a.artists[id] = d
 	}
+	a.touchArtistCache(id)
 	return d
 }
 
@@ -300,9 +297,9 @@ func (a *app) artistPage() {
 				a.artistHeader(d)
 				ui.Column().Style(style.Padding(40, 0), style.Gap(12), style.Align(style.Center)).Children(func() {
 					ui.Text(d.latestErr).Style(style.TextColor(a.pal.muted), style.FontSize(13))
-					ui.Button("重试").Key("retry").OnClick(func() {
+					ui.Button("重试").Key("retry").OnClick(a.action(func() {
 						a.loadLatest(d.profile.ID)
-					})
+					}))
 				})
 			}
 		}
@@ -367,7 +364,7 @@ func (a *app) artistHeader(d *artistData) {
 		})
 		ui.Column().Style(style.Grow(1), style.Shrink(1), style.MinWidth(0), style.Gap(8)).Children(func() {
 			ui.Text("歌手").Style(style.FontSize(12), style.FontWeight(600), style.TextColor(p.accent))
-			ui.Text(ar.Name).Style(style.FontSize(30), style.FontWeight(800), style.LetterSpacing(-0.6), style.MaxLines(2), style.LineHeight(1.2))
+			musicText(ar.Name).Style(style.FontSize(30), style.FontWeight(800), style.LetterSpacing(-0.6), style.MaxLines(2), style.LineHeight(1.2))
 			var meta []string
 			if aka := distinct(append([]string{ar.Trans}, ar.Alias...)); len(aka) > 0 {
 				meta = append(meta, strings.Join(aka, " / "))
@@ -378,7 +375,7 @@ func (a *app) artistHeader(d *artistData) {
 			if ar.AlbumSize > 0 {
 				meta = append(meta, fmt.Sprintf("%d 张专辑", ar.AlbumSize))
 			}
-			ui.Text(strings.Join(meta, " · ")).Style(style.FontSize(13), style.TextColor(p.muted))
+			musicText(strings.Join(meta, " · ")).Style(style.FontSize(13), style.TextColor(p.muted))
 			if d := strings.TrimSpace(ar.BriefDesc); d != "" {
 				ui.Text(strings.ReplaceAll(d, "\n", " ")).Style(style.FontSize(12.5), style.TextColor(p.muted), style.MaxLines(2), style.LineHeight(1.45), style.Margin(2, 0, 0, 0))
 			}

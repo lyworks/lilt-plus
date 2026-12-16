@@ -16,7 +16,6 @@ import (
 // scrubState is a progress bar's own: the value dragged, while it is, and
 // the levels of the music its smoke follows.
 type scrubState struct {
-	v float64
 	// held is set while the pointer pressed on the bar is down, wherever
 	// it has gone since: Pressed is false off the bar, which is thin.
 	held   bool
@@ -32,6 +31,15 @@ func secs(s float64) time.Duration { return time.Duration(s * float64(time.Secon
 // streak brightening to the playhead, which glows and trails smoke that
 // rises and fades, thicker as the music is louder.
 func (a *app) scrubber(st *scrubState, track, fill style.Color, height float32, smoke style.Color) ui.Element {
+	slider, _ := a.scrubberWithPosition(st, track, fill, height, smoke)
+	return slider
+}
+
+func (a *app) scrubberWithPosition(st *scrubState, track, fill style.Color, height float32, smoke style.Color) (ui.Element, func() time.Duration) {
+	return a.scrubberWithClock(st, track, fill, height, smoke, nil)
+}
+
+func (a *app) scrubberWithClock(st *scrubState, track, fill style.Color, height float32, smoke style.Color, position *ui.Signal[time.Duration]) (ui.Element, func() time.Duration) {
 	c := ui.Current()
 	pl := a.pl
 	value := ui.NewSignal(pl.Position().Seconds())
@@ -57,12 +65,10 @@ func (a *app) scrubber(st *scrubState, track, fill style.Color, height float32, 
 		case ui.PointerCancel:
 			st.active, st.held = false, false
 			dragging.Set(false)
-			st.v = pl.Position().Seconds()
-			value.Set(st.v)
+			value.Set(pl.Position().Seconds())
 		}
 	})
 	s.OnChange(func() {
-		st.v = value.Peek()
 		if !dragging.Peek() {
 			seek()
 		}
@@ -95,7 +101,9 @@ func (a *app) scrubber(st *scrubState, track, fill style.Color, height float32, 
 		a.viewRevision()
 		return b2f(smoke.A > 0 && effect.Get() == progressSmoke && pl.Playing() && !pl.Loading() && !dragging.Get())
 	}, ui.Animation{Duration: 600 * time.Millisecond})
-	position := a.playbackPosition()
+	if position == nil {
+		position = a.playbackPosition()
+	}
 	type playhead struct {
 		seconds  float64
 		dragging bool
@@ -180,7 +188,12 @@ func (a *app) scrubber(st *scrubState, track, fill style.Color, height float32, 
 			p.RepaintAfter(max(16*time.Millisecond, secs(perPixel)))
 		}
 	})
-	return s
+	return s, func() time.Duration {
+		if dragging.Get() {
+			return secs(value.Get())
+		}
+		return position.Get()
+	}
 }
 
 // Smoke from the playhead: wisps shed one after another, each drifting
@@ -232,12 +245,12 @@ func (a *app) playbackPosition() *ui.Signal[time.Duration] {
 		}
 		pos := a.pl.Position()
 		position.Set(pos)
-		if a.pl.Playing() && a.pl.Ready() {
+		if !a.mainHidden && a.pl.Playing() && a.pl.Ready() {
 			delay := time.Second - pos%time.Second + 10*time.Millisecond
 			cancel = c.After(delay, tick)
 		}
 	}
-	ui.Effect(func() { a.viewRevision(); tick() })
+	ui.Watch(a.viewRevision, func(_, _ uint64) { tick() })
 	ui.OnCleanup(func() {
 		if cancel != nil {
 			cancel()
@@ -253,9 +266,10 @@ func (a *app) playbackPosition() *ui.Signal[time.Duration] {
 func (a *app) volumeButton(color style.Color) {
 	open := ui.NewSignal(a.volumeOpen)
 	ui.Watch(open.Get, func(now, _ bool) { a.volumeOpen = now })
+	vol := a.volumeSignal()
 	b := roundButton(16, color, "音量", playerSurface)
 	b.Children(func() {
-		ui.Icon(func() *ui.SVG { a.viewRevision(); return volumeIcon(a.volume) }).
+		ui.Icon(func() *ui.SVG { return volumeIcon(vol.Get()) }).
 			Style(style.Width(16), style.Height(16))
 	})
 	b.OnClick(func() { open.Set(!open.Peek()) }).OnScroll(a.scrollVolume)
@@ -277,7 +291,7 @@ func (a *app) volumeButton(color style.Color) {
 				QuadTo(cx, foot+arrow, cx+1.2, foot+arrow-1.2).LineTo(cx+arrow+1, foot)
 			p.StrokePath(edge, 0.5, pop.edge)
 		})
-		ui.Text(func() string { a.viewRevision(); return strconv.Itoa(int(a.volume*100+0.5)) + "%" }).
+		ui.Text(func() string { return strconv.Itoa(int(vol.Get()*100+0.5)) + "%" }).
 			Style(style.FontSize(11), style.FontWeight(500), style.FontFeatures("tnum"), style.TextColor(a.pal.muted))
 		a.nativeVolumeSlider(pop)
 	}, ui.Placement{Side: ui.SideTop, Align: style.Center, Offset: arrow + 3})
@@ -340,12 +354,13 @@ func (a *app) scrollVolume(ev ui.ScrollEvent) bool {
 func (a *app) setVolume(value float64) {
 	a.volume = value
 	a.pl.SetVolume(value)
-	a.refreshView()
+	a.volumeSignal().Set(value)
 }
 
 func (a *app) volumeValue() *ui.Signal[float64] {
-	v := ui.NewSignal(a.volume)
-	ui.Watch(func() float64 { a.viewRevision(); return a.volume }, func(volume, _ float64) { v.Set(volume) })
+	vol := a.volumeSignal()
+	v := ui.NewSignal(vol.Peek())
+	ui.Watch(vol.Get, func(volume, _ float64) { v.Set(volume) })
 	return v
 }
 
@@ -363,11 +378,11 @@ func volumeIcon(v float64) *ui.SVG {
 
 // muteButton is the speaker, which mutes and unmutes.
 func (a *app) muteButton(color style.Color, surface ...buttonSurface) {
+	vol := a.volumeSignal()
 	b := roundButton(16, color, "静音", surface...)
 	b.Children(func() {
 		ui.Icon(func() *ui.SVG {
-			a.viewRevision()
-			if a.volume == 0 {
+			if vol.Get() == 0 {
 				return iconMute
 			}
 			return iconVolume
@@ -413,10 +428,23 @@ func (a *app) volumeSlider(color, track style.Color, width float32, surface ...b
 func (a *app) transport(color, dim, on style.Color, size float32, surface ...buttonSurface) {
 	pl := a.pl
 	showDot := len(surface) > 0 && surface[0] == mediaSurface
+	bind := func(b ui.Element, click func()) ui.Element {
+		return b.OnClick(click).OnKey(func(ev ui.KeyEvent) bool {
+			// Mouse focus keeps Space as playback control; Tab focus keeps
+			// the standard keyboard activation for the focused button.
+			if ev.Key != ui.KeySpace || ev.Mods != 0 || b.FocusVisible() {
+				return false
+			}
+			if !ev.Repeat && !a.cacheMoving {
+				pl.TogglePlay()
+			}
+			return true
+		})
+	}
 	ui.Row().Style(style.Gap(size*0.5), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
 		mode := func(label string, icon func() *ui.SVG, active func() bool, click func()) {
 			iconSize := size * 0.62
-			b := roundButton(iconSize, dim, label, surface...).OnClick(click)
+			b := bind(roundButton(iconSize, dim, label, surface...), click)
 			b.Children(func() {
 				ui.Icon(icon).Style(style.Width(iconSize), style.Height(iconSize), style.Dynamic(func() style.Attr {
 					if active() {
@@ -432,20 +460,20 @@ func (a *app) transport(color, dim, on style.Color, size float32, surface ...but
 		mode("随机播放", func() *ui.SVG { a.viewRevision(); return iconShuffle }, func() bool {
 			a.viewRevision()
 			return pl.Shuffle()
-		}, pl.ToggleShuffle)
-		iconButton(iconPrev, size*0.85, color, "上一首", surface...).OnClick(pl.Prev)
-		play := roundButton(size*1.25, color, "播放/暂停", surface...).OnClick(pl.TogglePlay)
+		}, a.action(pl.ToggleShuffle))
+		bind(iconButton(iconPrev, size*0.85, color, "上一首", surface...), pl.Prev)
+		play := bind(roundButton(size*1.25, color, "播放/暂停", surface...), pl.TogglePlay)
 		play.Children(func() {
 			playPauseState(func() bool { a.viewRevision(); return pl.Playing() }, size*1.25)
 		})
-		iconButton(iconNext, size*0.85, color, "下一首", surface...).OnClick(pl.Next)
+		bind(iconButton(iconNext, size*0.85, color, "下一首", surface...), pl.Next)
 		mode("循环", func() *ui.SVG {
 			a.viewRevision()
 			if pl.Repeat() == player.RepeatOne {
 				return iconRepeat1
 			}
 			return iconRepeat
-		}, func() bool { a.viewRevision(); return pl.Repeat() != player.RepeatOff }, pl.CycleRepeat)
+		}, func() bool { a.viewRevision(); return pl.Repeat() != player.RepeatOff }, a.action(pl.CycleRepeat))
 	})
 }
 
@@ -492,7 +520,9 @@ func (a *app) playerBar() {
 	if supportsDesktopLyrics() {
 		controls += 32 + 4
 	}
-	ui.Row().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(playerBarHeight), style.Padding(0, 20, 0, 20), style.Gap(20), style.Align(style.Center)).Children(func() {
+	// Take pointer hits in the gaps; the controls still get first pick.
+	ui.Row().Style(style.Position(style.Absolute), style.Left(0), style.Right(0), style.Bottom(0), style.Height(playerBarHeight), style.Padding(0, 20, 0, 20), style.Gap(20), style.Align(style.Center)).
+		OnPointer(func(ui.PointerEvent) {}).Children(func() {
 		// What plays.
 		ui.Row().Style(style.Grow(1), style.Basis(0), style.MinWidth(150)).Children(func() {
 			ui.DynamicOn(func() *qqmusic.Track { a.viewRevision(); return pl.Current() }, func(tr *qqmusic.Track) {
@@ -522,7 +552,7 @@ func (a *app) playerBar() {
 							})
 					})
 					ui.Column().Style(style.Shrink(1), style.MinWidth(0), style.Gap(3)).Children(func() {
-						ui.Text(tr.Name).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true))
+						musicText(tr.Name).Style(style.FontSize(13.5), style.FontWeight(600), style.SingleLine(true))
 						subtitle := ui.NewMemo(func() string {
 							a.viewRevision()
 							switch {
@@ -551,8 +581,7 @@ func (a *app) playerBar() {
 				})
 				info.OnClick(func() {
 					a.npFrom = cover.LayoutBounds()
-					a.nowPlaying = true
-					a.refreshView()
+					a.setNowPlaying(true)
 				})
 				a.likeButton(tr, 16, p.muted, playerSurface).Style(style.Margin(0, 0, 0, 4), style.NoShrink(true))
 			})
@@ -563,7 +592,8 @@ func (a *app) playerBar() {
 			a.transport(p.text, p.muted, p.accent, 18, playerSurface)
 			ui.Row().Style(style.Gap(10), style.Align(style.Center), style.Margin(-4, 0, 0, 0)).Children(func() {
 				ui.Text(func() string { return clock(position.Get()) }).Style(style.FontSize(10.5), style.FontFeatures("tnum"), style.TextColor(p.faint), style.Width(34), style.TextAlign(style.End))
-				a.scrubber(&a.barScrub, p.press, p.text.Alpha(0.75), 14, p.accent).Style(style.Grow(1))
+				bar, _ := a.scrubberWithClock(&a.barScrub, p.press, p.text.Alpha(0.75), 14, p.accent, position)
+				bar.Style(style.Grow(1))
 				ui.Text(func() string { a.viewRevision(); return clock(pl.Duration()) }).Style(style.FontSize(10.5), style.FontFeatures("tnum"), style.TextColor(p.faint), style.Width(34))
 			})
 		})

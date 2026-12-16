@@ -17,7 +17,7 @@ const pagePad = 40
 // columns returns how many cards of at least min DIPs fit across the page.
 func (a *app) columns(min float32) int {
 	c := ui.Current()
-	w := c.Size().Get().Width
+	w := c.Size().Peek().Width
 	inner := w - sidebarWidth - 2*pagePad
 	return max(2, int((inner+20)/(min+20)))
 }
@@ -36,6 +36,7 @@ func (a *app) section(title string) ui.Element {
 }
 
 func (a *app) homePage() {
+	a.watchDailyRollover()
 	c := ui.Current()
 	hasShelves := a.songShelves != nil && len(a.songShelves.shelves) > 0
 	// Keep the daily card's first-load space until the rest of Home answers.
@@ -66,21 +67,21 @@ func (a *app) homePage() {
 					label = "更新中…"
 				}
 				a.shelfAction(iconReload, label).Label("更换歌曲推荐").Disabled(busy).
-					Style(style.Margin(0, 0, 18, 0)).OnClick(a.loadSongShelves)
+					Style(style.Margin(0, 0, 18, 0)).OnClick(a.action(a.loadSongShelves))
 			}
 		})
 		if loading {
 			a.homeSkeleton(a.pageShimmer())
 			return
 		}
-		a.dailyCard(now, allowHover)
+		a.dailyCard(a.dailyCardDate(now), allowHover)
 		a.songShelfSection(0, 1, allowHover)
 
 		if len(a.recPlaylists) > 0 {
 			a.section("今日为你推荐")
 			ui.Box().Style(style.Columns(style.Repeat(a.columns(168), style.Fr(1))), style.GapX(20), style.GapY(28)).Children(func() {
 				for i := range a.recPlaylists[:min(len(a.recPlaylists), a.columns(168)*2)] {
-					a.playlistCard(&a.recPlaylists[i])
+					a.playlistCard(&a.recPlaylists[i], allowHover)
 				}
 			})
 		}
@@ -93,7 +94,7 @@ func (a *app) homePage() {
 		})
 		ui.Box().Style(style.Columns(style.Repeat(a.columns(168), style.Fr(1))), style.GapX(20), style.GapY(28)).Children(func() {
 			for i := range a.featured {
-				a.playlistCard(&a.featured[i])
+				a.playlistCard(&a.featured[i], allowHover)
 			}
 		})
 	})
@@ -110,8 +111,11 @@ func (a *app) chartsPage() {
 		return
 	}
 	top, bottom := a.insets()
-	a.setPageScroll(a.pageState().scroll)
-	ui.ScrollView().Key("charts").TrackScroll(a.pageState().scroll).Style(style.Grow(1), style.Padding(top+pageGap, pagePad, bottom+48, pagePad)).ScrollbarInsets(style.Pad(top, 0, bottom, 0)).Children(func() {
+	state := a.pageState().scroll
+	a.setPageScroll(state)
+	scroll := ui.ScrollView().Key("charts").TrackScroll(state).Style(style.Grow(1), style.Padding(top+pageGap, pagePad, bottom+48, pagePad)).ScrollbarInsets(style.Pad(top, 0, bottom, 0))
+	allowHover := scrollHoverAllowed(scroll, state.Y)
+	scroll.Children(func() {
 		a.heading("排行榜", "每日更新")
 		if loading {
 			s := a.pageShimmer()
@@ -132,7 +136,7 @@ func (a *app) chartsPage() {
 			rest := a.charts[4:]
 			ui.Box().Style(style.Columns(style.Repeat(a.columns(150), style.Fr(1))), style.GapX(20), style.GapY(28)).Children(func() {
 				for i := range rest {
-					a.playlistCard(&rest[i])
+					a.playlistCard(&rest[i], allowHover)
 				}
 			})
 		}
@@ -141,48 +145,47 @@ func (a *app) chartsPage() {
 
 // playlistCard is a square cover with the playlist's name below: it lifts
 // under the pointer, where a play button shows on it.
-func (a *app) playlistCard(pl *qqmusic.Playlist) {
-	a.coverCard(pl.Name, pl.Cover(), pl.PlayCount, pl.UpdateFreq, func() { a.loadPlaylist(pl.ID, true) }).
-		OnClick(func() { a.open(route{page: pagePlaylist, id: pl.ID}) })
-}
-
-// coverCard is a playlist's card, or a podcast's: its cover, with how many
-// times it was played on it, over its name and a line under that. The
-// button on the cover calls play; it reports whether the rest was clicked.
-func (a *app) coverCard(name, cover string, playCount float64, sub string, play func()) ui.Element {
+func (a *app) playlistCard(pl *qqmusic.Playlist, allowHover ...func() bool) {
 	p := a.pal
 	hover := ui.NewSignal(false)
+	var allow func() bool
+	if len(allowHover) > 0 {
+		allow = allowHover[0]
+	}
+	hovered := func() bool {
+		if !hover.Get() {
+			return false
+		}
+		return allow == nil || allow()
+	}
 	card := ui.ButtonBase().Style(style.Direction(style.Vertical), style.Gap(10), style.Align(style.Stretch), style.Justify(style.Start)).
-		FocusRing(false).Label(name).OnHover(hover.Set)
+		FocusRing(false).Label(pl.Name).OnHover(hover.Set)
 	card.Children(func() {
-		art := a.liftingCover(hover.Get)
+		art := a.liftingCover(hovered)
 		art.Children(func() {
-			a.coverFill(cover, 400, 10)
-			if playCount > 0 {
+			a.coverFill(pl.Cover(), 400, 10)
+			if pl.PlayCount > 0 {
 				ui.Row().Style(style.Position(style.Absolute), style.Top(8), style.Right(8), style.Padding(2, 7), style.Radius(999),
 					style.Gap(3), style.Align(style.Center), style.Background(radixInk.Alpha(0.35)), style.TextColor(radixPaper)).Children(func() {
 					ui.Icon(iconHeadset).Style(style.Width(10), style.Height(10))
-					ui.Text(plays(playCount)).Style(style.FontSize(10.5), style.FontWeight(600))
+					ui.Text(plays(pl.PlayCount)).Style(style.FontSize(10.5), style.FontWeight(600))
 				})
 			}
-			a.coverPlayButton(hover.Get, play)
+			a.coverPlayButton(hovered, func() { a.loadPlaylist(pl.ID, true) })
 		})
-		ui.Text(name).Style(style.FontSize(13), style.FontWeight(500), style.MaxLines(2), style.LineHeight(1.35))
-		if sub != "" {
-			ui.Text(sub).Style(style.FontSize(12), style.TextColor(p.muted), style.SingleLine(true), style.Margin(-6, 0, 0, 0))
+		ui.Text(pl.Name).Style(style.FontSize(13), style.FontWeight(500), style.MaxLines(2), style.LineHeight(1.35))
+		if pl.UpdateFreq != "" {
+			ui.Text(pl.UpdateFreq).Style(style.FontSize(12), style.TextColor(p.muted), style.SingleLine(true), style.Margin(-6, 0, 0, 0))
 		}
 	})
-	return card
+	card.OnClick(func() { a.open(route{page: pagePlaylist, id: pl.ID}) })
 }
 
 // coverFill fills its parent with a cover, its corners rounded by radius.
 // The cover rounds itself rather than its parent clipping it: a clip moved
 // by a transform, as a card lifting under the pointer, is drawn on the CPU.
 func (a *app) coverFill(url string, px int, radius float32) {
-	bmp := ui.NewMemo(func() *ui.Bitmap {
-		a.artRevision()
-		return bitmap(a.art.get(qqmusic.Sized(url, px), artCover))
-	})
+	bmp := a.coverBitmap(url, px)
 	in := ui.AnimateTo(func() float32 { return b2f(bmp.Get() != nil) }, artFade)
 	ui.Box().Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 		style.Radius(radius), style.Background(func() style.Color { return a.pal.hover.Alpha(1 - in.Get()) })).Children(func() {
@@ -190,8 +193,7 @@ func (a *app) coverFill(url string, px int, radius float32) {
 	})
 }
 
-// coverPlayButton plays a playlist or a podcast from its card, without
-// opening it.
+// coverPlayButton plays a collection directly from its cover.
 func (a *app) coverPlayButton(shown func() bool, play func()) {
 	ui.Show(shown, func() {
 		button := ui.ButtonBase().Key("play").Style(style.Position(style.Absolute), style.Bottom(10), style.Right(10),
@@ -348,7 +350,7 @@ func (a *app) trackRowsWithKey(key any, state *listScrollState, tracks []qqmusic
 	if a.route.page == pagePlaylist {
 		pid = a.route.id
 	}
-	wide := c.Size().Get().Width-sidebarWidth > 820 && a.route.page != pageAlbum
+	wide := c.Size().Peek().Width-sidebarWidth > 820 && a.route.page != pageAlbum
 	top, bottom := a.insets()
 	scroll := state.scrollState()
 	a.setPageScroll(scroll)
@@ -402,7 +404,12 @@ func (a *app) trackRowsWithKey(key any, state *listScrollState, tracks []qqmusic
 
 // nowPlayingBars dance in the row of the track playing.
 func (a *app) nowPlayingBars(color style.Color) {
-	ui.Box().Style(style.Width(16), style.Height(14)).Draw(func(p *ui.Painter, r ui.Rect) {
+	meter := ui.Box().Style(style.Width(16), style.Height(14))
+	ui.Watch(func() bool {
+		a.viewRevision()
+		return a.pl.Playing() && a.pl.Ready()
+	}, func(_, _ bool) { meter.Repaint() })
+	meter.Draw(func(p *ui.Painter, r ui.Rect) {
 		lv, live := a.pl.Levels()
 		a.rowBars.step(p.Now(), lv, live)
 		drawBars(p, r, &a.rowBars, 4, color, 2.5)
@@ -413,6 +420,11 @@ func (a *app) nowPlayingBars(color style.Color) {
 }
 
 func (a *app) trackRow(tracks []qqmusic.Track, i int, pid int64, playing, covers, wide bool, glide *hoverGlideTarget, allowHover func() bool) ui.Element {
+	return a.trackRowWithSource(tracks, i, pid, playing, covers, wide, glide, allowHover, a.route.page == pageSearch && a.route.kind == searchMine)
+}
+
+func (a *app) trackRowWithSource(tracks []qqmusic.Track, i int, pid int64, playing, covers, wide bool, glide *hoverGlideTarget, allowHover func() bool, local bool) ui.Element {
+	search := a.route.page == pageSearch
 	tr := &tracks[i]
 	p := a.pal
 	row := ui.ButtonBase().Style(style.Height(trackRowHeight), style.Padding(0, 12, 0, 12), style.Gap(14), style.Radius(10), style.Align(style.Center)).
@@ -423,54 +435,83 @@ func (a *app) trackRow(tracks []qqmusic.Track, i int, pid int64, playing, covers
 		row.Style(ui.LiveOpacity(0.42))
 	}
 	row.Children(func() {
-		ui.Box().Style(style.Width(26), style.Height(20), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
-			if playing {
-				a.nowPlayingBars(p.accent)
-				return
-			}
-			playAlpha := ui.AnimateTo(func() float32 {
-				return b2f(revealed() && tr.Playable())
-			}, ui.Animation{Duration: rowHoverFadeDuration})
-			ui.Textf("%d", i+1).Style(style.FontSize(13), style.FontFeatures("tnum"), style.TextColor(p.faint),
-				ui.LiveOpacity(func() float32 { return 1 - playAlpha.Get() })).Hidden(func() bool { return playAlpha.Get() >= 0.99 })
-			ui.Box().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center),
-				ui.LiveOpacity(playAlpha)).PassThrough(true).Children(func() {
-				ui.Icon(iconPlay).Style(style.Width(13), style.Height(13), style.TextColor(p.text))
+		if search {
+			ui.Box().Style(style.Width(38), style.Height(38)).Children(func() {
+				a.cover(tr.Album.PicURL, 96, 38, 6)
+				ui.Show(func() bool { return playing || revealed() && tr.Playable() }, func() {
+					ui.Box().Style(style.Position(style.Absolute), style.Width(38), style.Height(38), style.Radius(6), style.Background(radixInk.Alpha(.5)), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.Dynamic(func() {
+							a.viewRevision()
+							icon := iconPlay
+							if playing && a.pl.Playing() {
+								if !revealed() {
+									a.nowPlayingBars(radixPaper)
+									return
+								}
+								icon = iconPause
+							}
+							ui.Icon(icon).Style(style.Width(15), style.Height(15), style.TextColor(radixPaper))
+						})
+					})
+				})
 			})
-		})
-		if covers {
-			a.cover(tr.Album.PicURL, 96, 38, 6)
+		} else {
+			ui.Box().Style(style.Width(26), style.Height(20), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+				if playing {
+					a.nowPlayingBars(p.accent)
+					return
+				}
+				playAlpha := ui.AnimateTo(func() float32 {
+					return b2f(revealed() && tr.Playable())
+				}, ui.Animation{Duration: rowHoverFadeDuration})
+				ui.Textf("%d", i+1).Style(style.FontSize(13), style.FontFeatures("tnum"), style.TextColor(p.faint),
+					ui.LiveOpacity(func() float32 { return 1 - playAlpha.Get() })).Hidden(func() bool { return playAlpha.Get() >= 0.99 })
+				ui.Box().Style(style.Position(style.Absolute), style.Width(style.Fill), style.Height(style.Fill), style.Align(style.Center), style.Justify(style.Center),
+					ui.LiveOpacity(playAlpha)).PassThrough(true).Children(func() {
+					ui.Icon(iconPlay).Style(style.Width(13), style.Height(13), style.TextColor(p.text))
+				})
+			})
+			if covers {
+				a.cover(tr.Album.PicURL, 96, 38, 6)
+			}
 		}
 		ui.Column().Style(style.Grow(3), style.Basis(0), style.MinWidth(0), style.Gap(3)).Children(func() {
 			name := p.text
 			if playing {
 				name = radixGreen(p.dark, 11)
 			}
-			spans := []ui.Span{{Text: tr.Name, Style: style.Of(style.FontWeight(500), style.TextColor(name))}}
+			spans := musicSpans(tr.Name, true)
 			if len(tr.Alias) > 0 {
-				spans = append(spans, ui.Span{Text: "（" + tr.Alias[0] + "）", Style: style.TextColor(p.faint)})
+				alias := musicSpans("（"+tr.Alias[0]+"）", false)
+				for i := range alias {
+					alias[i].Style = style.Of(alias[i].Style, style.FontWeight(400), style.TextColor(p.faint))
+				}
+				spans = append(spans, alias...)
 			}
-			ui.Spans(spans).Style(style.FontSize(14), style.SingleLine(true))
+			ui.Spans(spans).Style(style.FontSize(14), style.FontWeight(500), style.TextColor(name), style.SingleLine(true))
 			ui.Row().Style(style.Gap(6), style.Align(style.Center)).Children(func() {
 				if !tr.Playable() {
 					ui.Text("VIP").Style(style.FontSize(9), style.FontWeight(800), style.TextColor(p.accent),
 						style.Padding(0, 4), style.Radius(3), style.BorderWidth(1), style.BorderColor(p.accent.Alpha(0.6)))
 				}
 				a.artistLinks(tr, p.muted, p.text).Style(style.FontSize(12.5), style.SingleLine(true), style.Shrink(1), style.MinWidth(0))
-				if tr.Reason != "" {
+				if !search && tr.Reason != "" {
 					ui.Text(tr.Reason).Style(style.FontSize(10.5), style.FontWeight(600), style.TextColor(p.accent),
 						style.Padding(1, 6), style.Radius(999), style.Background(p.accent.Alpha(0.1)), style.SingleLine(true))
 				}
 			})
 		})
-		if wide {
+		if wide || search && !local {
 			ui.RichText(func() {
 				if tr.Album.ID == 0 {
-					ui.Text(tr.Album.Name)
+					musicText(tr.Album.Name)
 				} else {
 					a.link(tr.Album.Name, p.muted, p.text, route{page: pageAlbum, id: tr.Album.ID})
 				}
 			}).Style(style.Grow(2), style.Basis(0), style.MinWidth(0), style.FontSize(12.5), style.TextColor(p.muted), style.SingleLine(true))
+		}
+		if local {
+			ui.Row().Style(style.Width(156), style.Shrink(1), style.MinWidth(0), style.Justify(style.End)).Children(func() { a.sourceLabel(tr) })
 		}
 		a.rowLikeButton(tr, 15, p.muted, revealed)
 		ui.Text(clock(tr.Length())).Style(style.FontSize(12.5), style.FontFeatures("tnum"), style.TextColor(p.faint), style.Width(44), style.TextAlign(style.End))
@@ -479,6 +520,8 @@ func (a *app) trackRow(tracks []qqmusic.Track, i int, pid int64, playing, covers
 		if tr.Playable() {
 			if playing {
 				a.pl.TogglePlay()
+			} else if search {
+				a.pl.PlayNow(*tr)
 			} else {
 				a.pl.PlayQueue(tracks, i)
 			}

@@ -15,6 +15,19 @@ import (
 	"lilt/internal/qqmusic"
 )
 
+// Repeated draws reuse the day's layout until the date or theme font changes.
+func TestDailyDayLayoutReusesShape(t *testing.T) {
+	var day dailyDayLayout
+	first := day.get(9, "serif")
+	if got := day.get(9, "serif"); got != first {
+		t.Error("the same day's backdrop reshaped its date")
+	}
+	next := day.get(10, "serif")
+	if next == first || day.get(10, "sans-serif") == next {
+		t.Error("date or font change kept a stale layout")
+	}
+}
+
 // A departing sheen advances while fading, resumes without a jump, and stops requesting frames.
 func TestDailySheenMotion(t *testing.T) {
 	dailySheenShader()
@@ -120,7 +133,7 @@ func TestDailyCardHoverSheenUIFrameBudget(t *testing.T) {
 		}
 	}
 
-	// Find the play button inside the home daily card (sidebar also has a "每日推荐" nav item).
+	// Find the play button inside the home daily card.
 	playRect, ok := tt.Find("播放")
 	if !ok {
 		t.Fatal("daily card play button not found")

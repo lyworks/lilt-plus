@@ -28,24 +28,79 @@ type palette struct {
 	glass     bool // marks the playing row in frosted white rather than green, over a cover's backdrop
 }
 
-func paletteFor(t *ui.Theme) palette {
+func paletteFor(t *ui.Theme) palette { return paletteForDark(t.Dark) }
+
+func paletteForDark(dark bool) palette {
 	shade := radixBlack(3)
-	if t.Dark {
+	if dark {
 		shade = radixBlack(7)
 	}
 	return palette{
-		dark:      t.Dark,
-		bg:        radixSage(t.Dark, 1),
-		sidebar:   radixSage(t.Dark, 2),
-		text:      radixSage(t.Dark, 12),
-		muted:     radixSage(t.Dark, 11),
-		faint:     radixSage(t.Dark, 11),
-		hairline:  radixSage(t.Dark, 6),
-		hover:     radixSage(t.Dark, 3),
-		press:     radixSage(t.Dark, 5),
-		accent:    radixGreen(t.Dark, 9),
+		dark:      dark,
+		bg:        radixSage(dark, 1),
+		sidebar:   radixSage(dark, 2),
+		text:      radixSage(dark, 12),
+		muted:     radixSage(dark, 11),
+		faint:     radixSage(dark, 11),
+		hairline:  radixSage(dark, 6),
+		hover:     radixSage(dark, 3),
+		press:     radixSage(dark, 5),
+		accent:    radixGreen(dark, 9),
 		onAccent:  radixPaper,
 		cardShade: shade,
+	}
+}
+
+// applyAppTheme configures Lilt's accent, selection, and restrained Sage
+// overlay scrollbars on a MyGo theme. Leaving ScrollbarStyle.Thumb unset lets
+// MyGo's High Contrast mode scale Theme.Scrollbar automatically.
+func applyAppTheme(t *ui.Theme) *ui.Theme {
+	p := paletteFor(t)
+	t.Accent, t.AccentText = p.accent, p.onAccent
+	t.Selection = p.accent.Alpha(0.3)
+	t.ScrollbarWidth = 5
+	if p.dark {
+		t.Scrollbar = radixSage(true, 11).Alpha(0.24)
+		t.ScrollbarStyle = ui.ScrollbarStyle{
+			TrackWidth: 12,
+			ThumbWidth: 5,
+			MinLength:  32,
+			Hover:      radixSage(true, 11).Alpha(0.44),
+			Active:     radixSage(true, 12).Alpha(0.58),
+		}
+	} else {
+		t.Scrollbar = radixSage(false, 11).Alpha(0.24)
+		t.ScrollbarStyle = ui.ScrollbarStyle{
+			TrackWidth: 12,
+			ThumbWidth: 5,
+			MinLength:  32,
+			Hover:      radixSage(false, 11).Alpha(0.46),
+			Active:     radixSage(false, 12).Alpha(0.60),
+		}
+	}
+	return t
+}
+
+// compactScrollbarStyle slims the overlay scrollbar for sidebars, popovers,
+// and dropdowns while inheriting the active theme's Sage colors.
+func compactScrollbarStyle() ui.ScrollbarStyle {
+	return ui.ScrollbarStyle{
+		TrackWidth: 10,
+		ThumbWidth: 4,
+		MinLength:  24,
+	}
+}
+
+// glassScrollbarStyle keeps Now Playing's lyrics, comments, and queue
+// scrollbars legible over dark blurred cover backdrops in both appearances.
+func glassScrollbarStyle() ui.ScrollbarStyle {
+	return ui.ScrollbarStyle{
+		TrackWidth: 12,
+		ThumbWidth: 5,
+		MinLength:  32,
+		Thumb:      radixPaper.Alpha(0.20),
+		Hover:      radixPaper.Alpha(0.38),
+		Active:     radixPaper.Alpha(0.54),
 	}
 }
 
@@ -107,6 +162,7 @@ const (
 	mediaSurface buttonSurface = iota + 1
 	playerSurface
 	playerSelectedSurface
+	playerLightSurface
 )
 
 // mediaFeedback gives controls a translucent hover and press over artwork.
@@ -119,7 +175,7 @@ func mediaFeedback(b ui.Element, color style.Color) ui.Element {
 // tint stays visible. Playback state colors stay on their icons.
 func playerFeedback(b ui.Element, color style.Color, surface buttonSurface) ui.Element {
 	c := ui.Current()
-	dark := c.Theme().Dark
+	dark := surface != playerLightSurface && ui.Untrack(func() bool { return c.Theme().Dark })
 	hoverFill, pressFill := radixInk.Alpha(0.07), radixInk.Alpha(0.11)
 	if dark {
 		hoverFill, pressFill = radixWhite(2), radixWhite(3)
@@ -151,7 +207,7 @@ func roundButton(size float32, color style.Color, label string, surface ...butto
 		switch surface[0] {
 		case mediaSurface:
 			return mediaFeedback(b, color)
-		case playerSurface, playerSelectedSurface:
+		case playerSurface, playerSelectedSurface, playerLightSurface:
 			b.Style(style.Width(max(32, size+16)), style.Height(max(32, size+16))).Tooltip(label)
 			return playerFeedback(b, color, surface[0])
 		}
@@ -164,13 +220,17 @@ func roundButton(size float32, color style.Color, label string, surface ...butto
 
 // pillButton is a rounded button with an icon and a label.
 func pillButton(icon *ui.SVG, label string, bg, fg style.Color) ui.Element {
-	dark := ui.Current().Theme().Dark
-	hover := bg.Mix(radixSage(dark, 5), 0.2)
-	if bg == radixGreen(dark, 9) {
-		hover = radixGreen(dark, 10)
-	}
+	c := ui.Current()
+	hover := style.Dynamic(func() style.Attr {
+		dark := c.Theme().Dark
+		color := bg.Mix(radixSage(dark, 5), 0.2)
+		if bg == radixGreen(dark, 9) {
+			color = radixGreen(dark, 10)
+		}
+		return style.Hover(style.Background(color))
+	})
 	b := ui.ButtonBase().Style(style.Height(36), style.Padding(0, 18, 0, 18), style.Gap(8), style.Radius(999), style.Align(style.Center),
-		style.TextColor(fg), style.Background(bg), style.Hover(style.Background(hover)), style.Pressed(style.Scale(0.96)),
+		style.TextColor(fg), style.Background(bg), hover, style.Pressed(style.Scale(0.96)),
 		ui.Animate(&ui.Transition{Animation: ui.Snappy, Colors: true, Pose: true}))
 	b.Children(func() {
 		if icon != nil {
@@ -181,13 +241,25 @@ func pillButton(icon *ui.SVG, label string, bg, fg style.Color) ui.Element {
 	return b
 }
 
+// coverBitmap subscribes a mounted cover view to its sized URL only so
+// completing one cover does not fan out across every other mounted cover.
+func (a *app) coverBitmap(url string, px int) *ui.Memo[*ui.Bitmap] {
+	sized := qqmusic.Sized(url, px)
+	if sized == "" {
+		return ui.NewMemo(func() *ui.Bitmap { return nil })
+	}
+	rev, release := a.art.watchURL(sized)
+	ui.OnCleanup(release)
+	return ui.NewMemo(func() *ui.Bitmap {
+		rev.Get()
+		return bitmap(a.art.get(sized, artCover))
+	})
+}
+
 // cover shows an artwork, or a placeholder of the same size while it loads.
 func (a *app) cover(url string, px int, size, radius float32) ui.Element {
 	p := a.pal
-	bmp := ui.NewMemo(func() *ui.Bitmap {
-		a.artRevision()
-		return bitmap(a.art.get(qqmusic.Sized(url, px), artCover))
-	})
+	bmp := a.coverBitmap(url, px)
 	in := ui.AnimateTo(func() float32 {
 		if bmp.Get() == nil {
 			return 0
@@ -237,7 +309,7 @@ func artIn(_ ui.Element, bmp *ui.Bitmap) float32 {
 
 // artImage fills its parent with bmp, its corners rounded by radius, as
 // far faded in as in.
-func artImage(bmp *ui.Bitmap, radius, in float32) {
+func artImage[R style.CornersValue](bmp *ui.Bitmap, radius R, in float32) {
 	if bmp == nil || in <= 0 {
 		return
 	}

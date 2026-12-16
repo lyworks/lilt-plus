@@ -2,7 +2,9 @@ package app
 
 import (
 	"errors"
+	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -10,6 +12,34 @@ import (
 	"lilt/internal/player"
 	"lilt/internal/qqmusic"
 )
+
+// Pending catalog and feed writes keep only the latest snapshot for each destination.
+func TestHomeCacheWriterCoalescesByDestination(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var writer homeCacheWriter
+		release := make(chan struct{})
+		writer.submit(func() { <-release })
+		synctest.Wait()
+
+		catalog := homeCacheDestination{dir: "cache"}
+		feedA := homeCacheDestination{dir: "cache", uid: 10, feed: true}
+		feedB := homeCacheDestination{dir: "cache", uid: 20, feed: true}
+		var wrote []string
+		record := func(key homeCacheDestination, value string) {
+			writer.submitTo(key, func() { wrote = append(wrote, value) })
+		}
+		record(catalog, "old catalog")
+		record(feedA, "old A")
+		record(feedB, "B")
+		record(catalog, "new catalog")
+		record(feedA, "new A")
+		close(release)
+		synctest.Wait()
+		if want := []string{"new catalog", "new A", "B"}; !slices.Equal(wrote, want) {
+			t.Fatalf("wrote %q, want %q", wrote, want)
+		}
+	})
+}
 
 // Home publishes the complete cached snapshot in one update and skips fresh requests.
 func TestHomeCacheHydration(t *testing.T) {
@@ -34,6 +64,82 @@ func TestHomeCacheHydration(t *testing.T) {
 	}
 	if a.homeLoading || len(a.featured) != 1 || len(a.charts) != 1 || len(a.charts[0].Preview) != 1 || len(a.daily) != 1 || len(a.recPlaylists) != 1 || a.songShelves == nil || len(a.songShelves.shelves) != 1 {
 		t.Fatal("fresh snapshot was not published atomically")
+	}
+}
+
+// An open page used to keep yesterday's songs at midnight and label them with today's date.
+func TestDailyRollover(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		midnight := beijingMidnight(time.Now()).AddDate(0, 0, 1)
+		time.Sleep(time.Until(midnight) - time.Minute)
+		a := newTestApp()
+		a.homeAt = time.Now()
+		a.homeCache.dailyAt = a.homeAt
+		a.daily = []qqmusic.Track{{ID: 1}}
+		featured, charts, daily := homeFeatured, homeCharts, homeDaily
+		defer func() { homeFeatured, homeCharts, homeDaily = featured, charts, daily }()
+		homeFeatured = func(int) ([]qqmusic.Playlist, error) { return nil, nil }
+		homeCharts = func() ([]qqmusic.Playlist, error) { return nil, nil }
+		homeDaily = func() ([]qqmusic.Track, error) { return []qqmusic.Track{{ID: 2}}, nil }
+		posted := make(chan func(), 3)
+		a.postFn = func(fn func()) { posted <- fn }
+		view := ui.NewTesterWith(a.watchDailyRollover, 100, 100, ui.TesterOptions{Now: time.Now()})
+		defer view.Close()
+		time.Sleep(time.Minute)
+		view.Advance(time.Minute)
+		synctest.Wait()
+		if !a.homeLoading || a.dailyCardDate(time.Now()).Day() != midnight.Add(-time.Minute).Day() {
+			t.Fatal("expected a refresh with yesterday's date retained until songs arrive")
+		}
+		for len(posted) > 0 {
+			(<-posted)()
+		}
+		if a.daily[0].ID != 2 || a.dailyCardDate(time.Now()).Day() != midnight.Day() {
+			t.Fatal("songs and date did not advance together")
+		}
+	})
+}
+
+// A pre-midnight reply used to be stamped with the next day's date and suppress the refresh.
+func TestHomeLoadAcrossMidnight(t *testing.T) {
+	// Clean up only after synctest has joined the background cache writer.
+	dir := t.TempDir()
+	for _, cached := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			midnight := beijingMidnight(time.Now()).AddDate(0, 0, 1)
+			time.Sleep(time.Until(midnight) - time.Second)
+			a := newTestApp()
+			if cached {
+				a.pl.Cache = player.NewCache(dir, 8<<20)
+				a.homeCache.hydrated = true
+			}
+			featured, charts, daily := homeFeatured, homeCharts, homeDaily
+			defer func() { homeFeatured, homeCharts, homeDaily = featured, charts, daily }()
+			homeFeatured = func(int) ([]qqmusic.Playlist, error) { return []qqmusic.Playlist{{ID: 1}}, nil }
+			homeCharts = func() ([]qqmusic.Playlist, error) { return []qqmusic.Playlist{{ID: 2}}, nil }
+			homeDaily = func() ([]qqmusic.Track, error) {
+				return []qqmusic.Track{{ID: int64(time.Now().In(beijing).Day())}}, nil
+			}
+			posted := make(chan func(), 8)
+			a.postFn = func(fn func()) { posted <- fn }
+			a.loadHome()
+			synctest.Wait()
+			time.Sleep(2 * time.Second)
+			a.freshenHome()
+			for range len(posted) {
+				(<-posted)()
+			}
+			if !a.homeLoading || !a.homeCache.dailyAt.Before(midnight) {
+				t.Fatalf("cached=%v: yesterday's reply marked fresh or no catch-up scheduled", cached)
+			}
+			synctest.Wait()
+			for range len(posted) {
+				(<-posted)()
+			}
+			if a.homeLoading || a.homeCache.dailyAt.Before(midnight) || len(a.daily) != 1 || a.daily[0].ID != int64(midnight.Day()) {
+				t.Fatalf("cached=%v: daily songs did not catch up", cached)
+			}
+		})
 	}
 }
 

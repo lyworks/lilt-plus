@@ -1,6 +1,7 @@
 package app
 
 import (
+	"hash/fnv"
 	"runtime"
 	"time"
 
@@ -12,17 +13,14 @@ import (
 	"lilt/internal/qqmusic"
 )
 
-const sidebarWidth = 232
+const (
+	sidebarWidth  = 232
+	maxNavHistory = 64
+)
 
 func (a *app) view() {
 	c := ui.Current()
-	custom := func(t *ui.Theme) *ui.Theme {
-		p := paletteFor(t)
-		t.Accent, t.AccentText = p.accent, p.onAccent
-		t.Selection = p.accent.Alpha(0.3)
-		return t
-	}
-	c.SetThemes(custom(ui.LightTheme()), custom(ui.DarkTheme()))
+	c.SetThemes(applyAppTheme(ui.LightTheme()), applyAppTheme(ui.DarkTheme()))
 	ui.Watch(func() bool { return c.Theme().Dark }, func(_, _ bool) {
 		a.pal = paletteFor(c.Theme())
 		a.refreshView()
@@ -125,20 +123,25 @@ func (a *app) mainView() {
 }
 
 func (a *app) shortcuts() {
+	c := ui.Current()
 	guard := func(fn func()) func() {
-		return a.action(func() {
+		return func() {
 			if !a.cacheMoving {
 				fn()
 			}
-		})
+		}
 	}
 	ui.Shortcut(0, ui.KeyBack, guard(a.back))
-	ui.Shortcut(0, ui.KeyForward, guard(a.goForward))
 	ui.Shortcut(ui.Cmd, ui.KeyBracketLeft, guard(a.back))
-	ui.Shortcut(ui.Cmd, ui.KeyBracketRight, guard(a.goForward))
 	ui.Shortcut(ui.Cmd, ui.KeyF, guard(func() {
-		a.nowPlaying = false
-		a.searchBox.Focus()
+		a.setNowPlaying(false)
+		a.openSearch()
+		c.Post(func() {
+			if a.route.page == pageSearch && a.searchInput != nil {
+				a.searchBox.Focus()
+				a.searchInput.SetTextSelection(0, len(a.query))
+			}
+		})
 	}))
 	ui.Shortcut(0, ui.KeySpace, func() {
 		if !a.cacheMoving && !a.searchBox.Focused() && !a.settingsPane.FocusWithin() &&
@@ -147,22 +150,81 @@ func (a *app) shortcuts() {
 		}
 	})
 	ui.Shortcut(0, ui.KeyEscape, guard(func() {
-		a.nowPlaying = false
+		if !a.nowPlaying && a.route.page == pageSearch && a.searchBox.Focused() {
+			a.query = a.route.query
+			if a.searchDraft != nil {
+				a.searchDraft.Set(a.query)
+			}
+			a.searchFocus.Focus()
+			return
+		}
+		a.setNowPlaying(false)
 	}))
-	for i := range 9 {
+	for i, tab := range npTabs {
 		ui.Shortcut(ui.Cmd, ui.Key1+ui.Key(i), guard(func() {
 			if a.nowPlaying && a.pl.Current() != nil {
-				tabs := a.npTabs()
-				if i < len(tabs) {
-					a.choosePane(tabs[i].pane)
-				}
+				a.choosePane(tab.pane)
 			}
 		}))
 	}
 }
 
-// go opens a page, remembering the one before for the back button, and
-// closes Now Playing over it, though it is the page open.
+func pushNavStack(stack []route, r route) []route {
+	stack = append(stack, r)
+	if len(stack) > maxNavHistory {
+		// Keep the sidebar root even when dropping the oldest detail.
+		copy(stack[1:], stack[2:])
+		clear(stack[maxNavHistory:])
+		stack = stack[:maxNavHistory]
+	}
+	return stack
+}
+
+// prunePageStates drops scroll states and shelf snapshots for routes no longer
+// reachable from the active page or its parents.
+func (a *app) prunePageStates() {
+	if len(a.pageStates) == 0 {
+		return
+	}
+	keep := make(map[route]struct{}, 1+len(a.history))
+	keep[a.route] = struct{}{}
+	for _, r := range a.history {
+		keep[r] = struct{}{}
+	}
+	for r := range a.pageStates {
+		if r.page == pageSearch && a.root().page == pageSearch && r.query == a.searched.query {
+			continue
+		}
+		if _, ok := keep[r]; !ok {
+			delete(a.pageStates, r)
+		}
+	}
+}
+
+func (a *app) root() route {
+	if len(a.history) > 0 {
+		return a.history[0]
+	}
+	return a.route
+}
+
+// switchRoot starts a fresh sidebar visit. Search results live separately
+// from the scroll positions of the pages that displayed them.
+func (a *app) switchRoot(r route) {
+	a.nowPlaying, a.queueOpen = false, false
+	if len(a.history) == 0 && a.route == r {
+		a.refreshView()
+		return
+	}
+	a.history = nil
+	clear(a.pageStates)
+	a.likedScroll = likedScrollState{}
+	a.purchasedScroll = [2]listScrollState{}
+	clear(a.square.scrolls)
+	a.show(r)
+}
+
+// open drills into content, even for playlists also listed in the sidebar.
 func (a *app) open(r route) {
 	a.nowPlaying = false
 	a.queueOpen = false
@@ -170,7 +232,7 @@ func (a *app) open(r route) {
 		a.refreshView()
 		return
 	}
-	a.history, a.forward = append(a.history, a.route), nil
+	a.history = pushNavStack(a.history, a.route)
 	a.show(r)
 }
 
@@ -187,6 +249,7 @@ func (a *app) show(r route) {
 			a.searchDraft.Set(a.query)
 		}
 	}
+	a.prunePageStates()
 	a.load(r)
 	a.refreshView()
 }
@@ -194,7 +257,7 @@ func (a *app) show(r route) {
 // load loads what the page of r shows, unless it has.
 func (a *app) load(r route) {
 	switch r.page {
-	case pageHome:
+	case pageHome, pageDaily:
 		a.freshenHome()
 	case pagePlaylist:
 		a.loadPlaylist(r.id, false)
@@ -209,10 +272,6 @@ func (a *app) load(r route) {
 		a.loadAlbum(r.id)
 	case pageUser:
 		a.loadUser(r.id)
-	case pagePodcast:
-		a.loadPodcast(r.id)
-	case pagePodcasts:
-		a.loadPodcastTab()
 	case pagePurchased:
 		a.loadPurchased(r.tab, false)
 	case pageSettings:
@@ -226,30 +285,61 @@ func (a *app) load(r route) {
 // closes Now Playing, which covers the pages.
 func (a *app) back() {
 	if a.nowPlaying {
-		a.nowPlaying = false
-		a.refreshView()
+		a.setNowPlaying(false)
 		return
 	}
 	if len(a.history) == 0 {
 		return
 	}
-	a.forward = append(a.forward, a.route)
+	a.popPage()
+}
+
+func (a *app) popPage() {
 	r := a.history[len(a.history)-1]
+	a.history[len(a.history)-1] = route{}
 	a.history = a.history[:len(a.history)-1]
 	a.show(r)
 }
 
-// goForward goes to the page back left, as the forward button of a mouse
-// does.
-func (a *app) goForward() {
-	if len(a.forward) == 0 {
-		return
+type sidebarNavKey struct {
+	page        pageKind
+	id          int64
+	mineDigest  uint64
+	savedDigest uint64
+}
+
+func playlistListDigest(lists []qqmusic.Playlist) uint64 {
+	if len(lists) == 0 {
+		return 0
 	}
-	a.history = append(a.history, a.route)
-	r := a.forward[len(a.forward)-1]
-	a.forward = a.forward[:len(a.forward)-1]
-	a.nowPlaying = false
-	a.show(r)
+	h := fnv.New64a()
+	var buf [16]byte
+	for i := range lists {
+		pl := &lists[i]
+		id := uint64(pl.ID)
+		spec := uint64(pl.SpecialType)
+		for k := range 8 {
+			buf[k] = byte(id >> (k * 8))
+			buf[8+k] = byte(spec >> (k * 8))
+		}
+		_, _ = h.Write(buf[:])
+		_, _ = h.Write([]byte(pl.Name))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(pl.Cover()))
+		_, _ = h.Write([]byte{0})
+	}
+	return h.Sum64()
+}
+
+func (a *app) sidebarNavKey() sidebarNavKey {
+	a.viewRevision()
+	root := a.root()
+	return sidebarNavKey{
+		page:        root.page,
+		id:          root.id,
+		mineDigest:  playlistListDigest(a.mine),
+		savedDigest: playlistListDigest(a.saved),
+	}
 }
 
 func (a *app) sidebar() {
@@ -266,38 +356,34 @@ func (a *app) sidebar() {
 		}
 		return s.Padding(pad, 14, 14, 14)
 	}), s.Gap(4)).DragWindow()
-	glide := hoverGlide(side, a.sidebarColors(c).hoverFill, 8, 220*time.Millisecond, 0, 0)
+	glide := hoverGlide(side, a.sidebarColorsPeek(c).hoverFill, 8, 220*time.Millisecond, 0, 0)
 	if a.navScroll == nil {
 		a.navScroll = ui.NewScrollState()
 	}
 	side.Children(func() {
-		a.searchField()
-
-		nav := ui.ScrollView().Key("nav").TrackScroll(a.navScroll).Style(s.Grow(1), s.Margin(0, -6), s.Padding(0, 6), s.Gap(4))
+		nav := ui.ScrollView().Key("nav").TrackScroll(a.navScroll).ScrollbarStyle(compactScrollbarStyle()).Style(s.Grow(1), s.Margin(0, -6), s.Padding(0, 6), s.Gap(4))
 		navGlide := glide.within(nav)
 		nav.Children(func() {
-			ui.Dynamic(func() {
-				a.viewRevision()
+			ui.DynamicOn(a.sidebarNavKey, func(sidebarNavKey) {
 				allowHover := true
 				a.navItem(iconHome, "首页", route{page: pageHome}, allowHover, navGlide)
-				a.navItem(iconDaily, "每日推荐", route{page: pageDaily}, allowHover, navGlide)
+				a.navItem(iconSearch, "搜索", route{page: pageSearch}, allowHover, navGlide)
 				a.navItem(iconRadio, "电台", route{page: pageFM}, allowHover, navGlide)
 				a.navItem(iconCharts, "排行榜", route{page: pageCharts}, allowHover, navGlide)
 				a.navItem(iconPurchased, "已购音乐", route{page: pagePurchased, tab: purchasedAlbums}, allowHover, navGlide)
-				if a.searched.query != "" {
-					a.navItem(iconSearch, "搜索结果", a.searched, allowHover, navGlide)
-				}
 				a.myPlaylists("我的歌单", a.mine, true, &a.mineCollapsed, allowHover, navGlide)
 				a.myPlaylists("收藏的歌单", a.saved, false, &a.savedCollapsed, allowHover, navGlide)
 			})
 		})
 
-		a.sidebarUpdateButton()
-		ui.DynamicOn(func() bool {
-			a.viewRevision()
-			return a.route.page == pageSettings && !a.nowPlaying
-		}, func(_ bool) {
-			a.navItem(iconSettings, "设置", route{page: pageSettings}, true, glide)
+		ui.Box().Key("sidebar-settings-row").Style(s.Width(s.Fill), s.Height(34)).Children(func() {
+			ui.DynamicOn(func() bool {
+				a.viewRevision()
+				return a.root().page == pageSettings
+			}, func(_ bool) {
+				a.navItem(iconSettings, "设置", route{page: pageSettings}, true, glide).Style(s.Width(s.Fill))
+			})
+			a.sidebarUpdateButton()
 		})
 		type accountView struct {
 			profile *qqmusic.Profile
@@ -313,70 +399,77 @@ func (a *app) sidebar() {
 	})
 }
 
-func (a *app) navItem(icon *ui.SVG, label string, r route, allowHover bool, glide *hoverGlideTarget) {
+func (a *app) navItem(icon *ui.SVG, label string, r route, allowHover bool, glide *hoverGlideTarget) ui.Element {
 	p := a.pal
-	selected := a.route.page == r.page && !a.nowPlaying
+	routeSelected := a.root().page == r.page
+	selected := func() bool { return routeSelected && !a.npOpenFlag() }
 	b := ui.ButtonBase().Key(label).Style(s.Height(34), s.Padding(0, 9, 0, 9), s.Gap(10), s.Radius(8), s.Align(s.Center), s.Justify(s.Start)).FocusRing(false).Label(label)
-	glide.bind(b, func() bool { return selected }, func() bool { return allowHover })
+	glide.bind(b, selected, func() bool { return allowHover })
 	a.styleSidebarItem(b, selected, allowHover)
 	b.Children(func() {
-		glyph := ui.Icon(icon).Style(s.Width(17), s.Height(17))
-		if selected {
-			glyph.Style(s.TextColor(p.accent))
-		}
-		ui.Text(label).Style(s.FontSize(13.5), s.FontWeight(500))
+		ui.Icon(icon).Style(s.Width(17), s.Height(17), s.When(selected, s.TextColor(p.accent)))
+		ui.Text(label).Style(s.FontSize(13.5), s.FontWeight(500), s.SingleLine(true))
 	})
 	b.OnClick(a.action(func() {
-		if r.page == pageSettings {
+		if r.page == pageSearch {
+			a.openSearch()
+			ui.Current().Post(func() { a.searchBox.Focus() })
+		} else if r.page == pageSettings {
 			a.openSettings()
 		} else {
-			a.open(r)
+			a.switchRoot(r)
 		}
 	}))
+	return b
 }
 
 // styleSidebarItem gives navigation and playlists the same selection cue,
 // distinct from hover across solid, Mica and Acrylic surfaces.
-func (a *app) styleSidebarItem(b ui.Element, selected, allowHover bool) {
+func (a *app) styleSidebarItem(b ui.Element, selected func() bool, allowHover bool) {
 	p := a.pal
-	bg := s.Transparent
-	if selected {
-		bg = a.sidebarColors(ui.Current()).selectedBg
-	}
+	selectedStyle := s.Of(s.Background(a.sidebarColorsPeek(ui.Current()).selectedBg), s.TextColor(p.text))
+	restingStyle := s.Of(s.Background(s.Transparent), sidebarForeground(p, p.muted.Mix(p.text, 0.22), allowHover))
 	// Keep the existing inset without drawing a frame around the selection.
-	b.Checked(selected).Style(s.BorderWidth(1), s.BorderColor(s.Transparent), s.Background(bg))
-	if selected {
-		b.Style(s.TextColor(p.text))
-		return
-	}
-	sidebarForeground(b, p, p.muted.Mix(p.text, 0.22), allowHover)
+	b.Checked(selected).Style(s.BorderWidth(1), s.BorderColor(s.Transparent), s.Dynamic(func() s.Attr {
+		if selected() {
+			return selectedStyle
+		}
+		return restingStyle
+	}))
 }
 
-func sidebarForeground(b ui.Element, p palette, resting s.Color, allowHover bool) {
-	b.Style(s.TextColor(resting), s.FocusVisible(s.TextColor(p.text)),
+func sidebarForeground(p palette, resting s.Color, allowHover bool) s.Attr {
+	attrs := s.Of(s.TextColor(resting), s.FocusVisible(s.TextColor(p.text)),
 		ui.Animate(&ui.Transition{Colors: true, Animation: ui.Animation{Duration: 120 * time.Millisecond}}))
 	if allowHover {
-		b.Style(s.Hover(s.TextColor(p.text)))
+		attrs = s.Of(attrs, s.Hover(s.TextColor(p.text)))
 	}
+	return attrs
 }
 
 type sidebarPalette struct {
 	hoverFill     s.Color
 	selectedBg    s.Color
 	accountOpenBg s.Color
-	searchBg      s.Color
-	searchHoverBg s.Color
-	searchBorder  s.Color
-	searchFocusBg s.Color
 	divider       s.Color
 }
 
 // sidebarColors returns material-aware neutral overlays for solid, Mica and
 // Acrylic sidebars in both light and dark appearances.
 func (a *app) sidebarColors(c *ui.Context) sidebarPalette {
+	return a.sidebarColorsFor(c.Vibrancy().Get())
+}
+
+// sidebarColorsPeek reads sidebar colors without subscribing to Vibrancy; use
+// inside subtrees already rebuilt by sidebarColors.
+func (a *app) sidebarColorsPeek(c *ui.Context) sidebarPalette {
+	return a.sidebarColorsFor(c.Vibrancy().Peek())
+}
+
+func (a *app) sidebarColorsFor(vibrancyActive bool) sidebarPalette {
 	dark := a.pal.dark
 	vibrancy := a.settings.sidebarVibrancy()
-	solid := vibrancy == mygo.VibrancyNone || !c.Vibrancy().Get()
+	solid := vibrancy == mygo.VibrancyNone || !vibrancyActive
 	acrylic := !solid && runtime.GOOS == "windows" && vibrancy == mygo.VibrancyAcrylic
 
 	if !dark {
@@ -386,10 +479,6 @@ func (a *app) sidebarColors(c *ui.Context) sidebarPalette {
 				hoverFill:     radixInk.Alpha(0.05),
 				selectedBg:    radixInk.Alpha(0.095),
 				accountOpenBg: radixInk.Alpha(0.065),
-				searchBg:      radixPaper.Alpha(0.82),
-				searchHoverBg: radixPaper.Alpha(0.92),
-				searchBorder:  radixInk.Alpha(0.10),
-				searchFocusBg: radixPaper,
 				divider:       radixInk.Alpha(0.08),
 			}
 		case acrylic:
@@ -397,10 +486,6 @@ func (a *app) sidebarColors(c *ui.Context) sidebarPalette {
 				hoverFill:     radixInk.Alpha(0.065),
 				selectedBg:    radixInk.Alpha(0.11),
 				accountOpenBg: radixInk.Alpha(0.075),
-				searchBg:      radixInk.Alpha(0.04),
-				searchHoverBg: radixInk.Alpha(0.065),
-				searchBorder:  s.Transparent,
-				searchFocusBg: radixPaper.Alpha(0.72),
 				divider:       radixInk.Alpha(0.07),
 			}
 		default: // Mica and macOS translucent sidebar
@@ -408,10 +493,6 @@ func (a *app) sidebarColors(c *ui.Context) sidebarPalette {
 				hoverFill:     radixInk.Alpha(0.055),
 				selectedBg:    radixInk.Alpha(0.10),
 				accountOpenBg: radixInk.Alpha(0.07),
-				searchBg:      radixPaper.Alpha(0.74),
-				searchHoverBg: radixPaper.Alpha(0.88),
-				searchBorder:  radixInk.Alpha(0.10),
-				searchFocusBg: radixPaper,
 				divider:       radixInk.Alpha(0.07),
 			}
 		}
@@ -423,10 +504,6 @@ func (a *app) sidebarColors(c *ui.Context) sidebarPalette {
 			hoverFill:     radixPaper.Alpha(0.065),
 			selectedBg:    radixPaper.Alpha(0.115),
 			accountOpenBg: radixPaper.Alpha(0.08),
-			searchBg:      radixPaper.Alpha(0.06),
-			searchHoverBg: radixPaper.Alpha(0.085),
-			searchBorder:  radixPaper.Alpha(0.09),
-			searchFocusBg: radixGray(true, 1),
 			divider:       radixPaper.Alpha(0.08),
 		}
 	case acrylic:
@@ -434,10 +511,6 @@ func (a *app) sidebarColors(c *ui.Context) sidebarPalette {
 			hoverFill:     radixPaper.Alpha(0.075),
 			selectedBg:    radixPaper.Alpha(0.125),
 			accountOpenBg: radixPaper.Alpha(0.09),
-			searchBg:      radixPaper.Alpha(0.048),
-			searchHoverBg: radixPaper.Alpha(0.075),
-			searchBorder:  s.Transparent,
-			searchFocusBg: radixGray(true, 1).Alpha(0.60),
 			divider:       radixPaper.Alpha(0.075),
 		}
 	default: // Mica and macOS translucent sidebar
@@ -445,10 +518,6 @@ func (a *app) sidebarColors(c *ui.Context) sidebarPalette {
 			hoverFill:     radixPaper.Alpha(0.07),
 			selectedBg:    radixPaper.Alpha(0.12),
 			accountOpenBg: radixPaper.Alpha(0.085),
-			searchBg:      radixPaper.Alpha(0.065),
-			searchHoverBg: radixPaper.Alpha(0.09),
-			searchBorder:  radixPaper.Alpha(0.09),
-			searchFocusBg: radixGray(true, 1).Alpha(0.72),
 			divider:       radixPaper.Alpha(0.075),
 		}
 	}
@@ -467,6 +536,9 @@ const pageGap = 12
 // insets returns the room the bars over a page take at its top and its
 // bottom: pages pad their content by it, and scroll under the bars.
 func (a *app) insets() (top, bottom float32) {
+	if a.route.page == pageSearch {
+		return 0, playerBarHeight
+	}
 	return pageInsets(ui.Current())
 }
 
@@ -554,28 +626,54 @@ func (a *app) pageTop() {
 		return s.Px(top)
 	}), ui.LiveOpacity(shown)).DragWindow().
 		Material(glass.ScrollEdge{Hard: true, Background: a.pal.bg})
-	ui.DynamicOn(func() [2]bool {
-		a.viewRevision()
-		return [2]bool{len(a.history) > 0, len(a.forward) > 0}
-	}, func(nav [2]bool) {
-		if !nav[0] && !nav[1] {
+	ui.DynamicOn(func() bool { a.viewRevision(); return a.route.page == pageSearch }, func(active bool) {
+		if !active {
 			return
 		}
+		ui.Row().Style(s.Position(s.Absolute), s.Top(0), s.Left(pagePad), s.Right(140), s.Height(func() s.Length { return s.Px(topBarFor(c)) }), s.Align(s.Center)).PassThrough(true).Children(func() {
+			// Sibling focus target outside search-field so submitting/Escaping clears its FocusWithin ring.
+			ui.Box().Focusable().FocusRing(false).Ref(&a.searchFocus).Style(s.Width(0), s.Height(0))
+			a.searchField()
+		})
+	})
+	ui.Show(func() bool {
+		a.viewRevision()
+		return len(a.history) > 0
+	}, func() {
 		ui.Row().Style(s.Position(s.Absolute), s.Top(0), s.Left(20), s.Height(func() s.Length { return s.Px(topBarFor(c)) }), s.Align(s.Center)).Children(func() {
-			iconButton(iconBack, 18, a.pal.muted, "返回").Disabled(!nav[0]).
-				Style(s.Disabled(s.Opacity(0.35))).OnClick(a.action(a.back))
-			if nav[1] {
-				iconButton(iconForward, 18, a.pal.muted, "前进").OnClick(a.action(a.goForward))
-			}
+			iconButton(iconBack, 18, a.pal.muted, "返回").OnClick(a.action(a.back))
 		})
 	})
 }
 
 func (a *app) content() {
 	c := ui.Current()
-	ui.Dynamic(func() {
-		a.viewRevision()
-		c.Size().Get()
+	type contentKey struct {
+		rev          uint64
+		size         ui.Size
+		reduceMotion bool
+	}
+	var shown contentKey
+	var haveShown bool
+	np := a.npReadState()
+	pulled := ui.NewMemo(func() bool {
+		return np.shift.Get() != 0
+	})
+	settled := ui.NewMemo(func() bool {
+		return np.progress.Get() >= 1 && np.shift.Get() == 0 && !np.held.Get()
+	})
+	ui.DynamicOn(func() contentKey {
+		rev := a.viewRevision()
+		size := c.Size().Get()
+		reduceMotion := c.Preferences().ReduceMotion
+		if a.npOpenTarget() && !pulled.Get() && haveShown &&
+			(size == shown.size && reduceMotion == shown.reduceMotion || settled.Get()) {
+			return shown
+		}
+		shown = contentKey{rev: rev, size: size, reduceMotion: reduceMotion}
+		haveShown = true
+		return shown
+	}, func(contentKey) {
 		a.renderContent()
 	})
 }
@@ -601,10 +699,6 @@ func (a *app) renderContent() {
 		a.albumPage()
 	case pageUser:
 		a.userPage()
-	case pagePodcast:
-		a.podcastPage()
-	case pagePodcasts:
-		a.podcastsPage()
 	case pagePurchased:
 		a.purchasedPage()
 	case pageSettings:
@@ -664,7 +758,15 @@ func (h *homeLoad) answered(a *app, apply func(), err error, catalogue bool) {
 		}
 	}
 	h.pending--
-	a.homeLoading = h.pending > 0
+	a.homeSectionAnswered(h.pending, h.at)
+}
+
+// The midnight timer skips an active load. Catch up once when that batch finishes.
+func (a *app) homeSectionAnswered(pending int, started time.Time) {
+	a.homeLoading = pending > 0
+	if pending == 0 && !started.IsZero() && dailyRenewed(started, time.Now()) {
+		a.loadHome()
+	}
 }
 
 func (a *app) loadHome() {
@@ -691,7 +793,7 @@ func (a *app) loadHome() {
 	}()
 	go func() {
 		songs, err := daily()
-		a.post(func() { h.answered(a, func() { a.daily = songs }, err, false) })
+		a.post(func() { h.answered(a, func() { a.daily, a.homeCache.dailyAt = songs, h.at }, err, false) })
 	}()
 	if signedIn {
 		go func() {
@@ -701,26 +803,22 @@ func (a *app) loadHome() {
 	}
 }
 
-// freshenHome loads the home page again once NetEase has picked the day's
-// songs anew since it last did: the app may stay open overnight.
+// freshenHome also catches up after the window has been asleep overnight.
 func (a *app) freshenHome() {
 	if !a.homeLoading && !a.homeAt.IsZero() && dailyRenewed(a.homeAt, time.Now()) {
 		a.loadHome()
 	}
 }
 
-// beijing is NetEase's time, without daylight saving.
 var beijing = time.FixedZone("CST", 8*60*60)
 
-// dailyRenewed reports whether NetEase has picked new daily songs between
-// loaded and now. It does at 6:00, Beijing time.
+func beijingMidnight(now time.Time) time.Time {
+	y, m, d := now.In(beijing).Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, beijing)
+}
+
 func dailyRenewed(loaded, now time.Time) bool {
-	b := now.In(beijing)
-	six := time.Date(b.Year(), b.Month(), b.Day(), 6, 0, 0, 0, beijing)
-	if b.Before(six) {
-		six = six.AddDate(0, 0, -1)
-	}
-	return loaded.Before(six)
+	return loaded.Before(beijingMidnight(now))
 }
 
 func firstPlayable(tracks []qqmusic.Track) int {

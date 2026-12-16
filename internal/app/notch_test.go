@@ -21,6 +21,24 @@ import (
 	"lilt/internal/qqmusic"
 )
 
+// A timed lyric in the compact notch stays painted on unrelated app or housing updates.
+func TestNotchLyricsIgnoreUnrelatedUpdates(t *testing.T) {
+	a := newTestApp()
+	a.pl.Cue([]qqmusic.Track{{ID: 7, Duration: 60000}})
+	a.pl.SetLyrics(lyrics.Build("", "", "[1000,3000]唱(1000,3000)"))
+	a.pl.Seek(2 * time.Second)
+	n := &notch{a: a}
+	tt := ui.NewTester(func() { n.lyric(a.pl.Current(), s.Center) }, 200, 30)
+	tt.Advance(time.Second)
+	before := tt.Stats().Painted
+	a.refreshView()
+	n.refreshView()
+	tt.Advance(0)
+	if tt.Stats().Painted != before {
+		t.Error("an unchanged notch lyric presentation repainted")
+	}
+}
+
 // Seeking in the main window while paused refreshes the compact lyric;
 // it used to stay on the old line until the notch was opened or playback resumed.
 func TestNotchLyricsFollowPausedSeek(t *testing.T) {
@@ -336,12 +354,13 @@ func TestFirstUseFrames(t *testing.T) {
 	save("pickup-bar", main)
 }
 
-func notchGoldPixels(img *image.RGBA, area image.Rectangle) int {
+func notchWhitePixels(img *image.RGBA, area image.Rectangle) int {
 	count := 0
 	for y := area.Min.Y; y < area.Max.Y; y++ {
 		for x := area.Min.X; x < area.Max.X; x++ {
 			p := img.RGBAAt(x, y)
-			if int(p.R) > int(p.G)+15 && int(p.G) > int(p.B)+30 {
+			// Count bright ink only, excluding dim lyrics and antialiased edges.
+			if min(p.R, p.G, p.B) > 200 {
 				count++
 			}
 		}
@@ -358,7 +377,7 @@ func TestNotchWordFillAndSeek(t *testing.T) {
 	var cache externalLyricLayoutCache
 	var ink ui.Element
 	tt := ui.NewTester(func() {
-		// Do not mistake ClearType color fringes on an opaque background for the highlight.
+		ui.Current().Root().Style(s.Background(radixGray(true, 1)))
 		ink = ui.Box().Style(s.Width(100), s.Height(32)).Draw(func(p *ui.Painter, r ui.Rect) {
 			layout.draw(p, r, s.Start)
 		})
@@ -370,10 +389,10 @@ func TestNotchWordFillAndSeek(t *testing.T) {
 	}
 	update()
 	initial, firstPixels := layout, append([]byte(nil), tt.Image().Pix...)
-	initialGold := notchGoldPixels(tt.Image(), tt.Image().Bounds())
+	initialWhite := notchWhitePixels(tt.Image(), tt.Image().Bounds())
 	position = 3500 * time.Millisecond
 	update()
-	if notchGoldPixels(tt.Image(), tt.Image().Bounds()) <= initialGold {
+	if notchWhitePixels(tt.Image(), tt.Image().Bounds()) <= initialWhite {
 		t.Fatal("the current character did not fill as its real duration elapsed")
 	}
 	if layout.words != initial.words || layout.fills[0].W <= initial.fills[0].W {
@@ -381,12 +400,13 @@ func TestNotchWordFillAndSeek(t *testing.T) {
 	}
 	position = 5 * time.Second
 	update()
-	if notchGoldPixels(tt.Image(), tt.Image().Bounds()) != 0 || len(layout.fills) != 0 || layout.colors[0] != notchLyricSung || layout.colors[1] != notchLyricRest {
+	gapWhite := notchWhitePixels(tt.Image(), tt.Image().Bounds())
+	if gapWhite == 0 || len(layout.fills) != 0 || layout.colors[0] != notchLyricSung || layout.colors[1] != notchLyricRest {
 		t.Fatal("a silent gap must leave completed words white and future words gray")
 	}
 	position = 7 * time.Second
 	update()
-	if notchGoldPixels(tt.Image(), tt.Image().Bounds()) == 0 || layout.colors[0] != notchLyricSung {
+	if notchWhitePixels(tt.Image(), tt.Image().Bounds()) <= gapWhite || layout.colors[0] != notchLyricSung {
 		t.Fatal("the next word did not start its own fill")
 	}
 	position = 1500 * time.Millisecond
@@ -430,6 +450,7 @@ func TestNotchWordRefreshOnlyWhenSinging(t *testing.T) {
 			}
 			n := &notch{a: a}
 			tt := ui.NewTester(func() {
+				ui.Current().Root().Style(s.Background(radixGray(true, 1)))
 				n.lyric(a.pl.Current(), s.Center).Style(s.Width(200))
 			}, 200, 32)
 			tt.Frame()
@@ -442,7 +463,7 @@ func TestNotchWordRefreshOnlyWhenSinging(t *testing.T) {
 			} else if tt.Stats().Frames != before || !bytes.Equal(pixels, tt.Image().Pix) {
 				t.Fatal("paused, silent or line-timed lyrics kept repainting")
 			}
-			if test.plain && notchGoldPixels(tt.Image(), tt.Image().Bounds()) != 0 {
+			if test.plain && notchWhitePixels(tt.Image(), tt.Image().Bounds()) != 0 {
 				t.Fatal("LRC estimated words must not be shown as precise timing")
 			}
 		})
@@ -459,13 +480,14 @@ func TestNotchLongWordLine(t *testing.T) {
 	a.pl.Seek(5500 * time.Millisecond)
 	n := &notch{a: a}
 	tt := ui.NewTester(func() {
+		ui.Current().Root().Style(s.Background(radixGray(true, 1)))
 		ui.Box().Style(s.Width(150), s.Height(32)).Children(func() {
 			n.lyric(a.pl.Current(), s.Start).Style(s.Position(s.Absolute), s.Left(30), s.Top(8), s.Width(90))
 		})
 	}, 150, 32)
 	tt.Frame()
 	img := tt.Image()
-	if notchGoldPixels(img, image.Rect(30, 0, 120, 32)) == 0 || notchGoldPixels(img, image.Rect(0, 0, 30, 32))+notchGoldPixels(img, image.Rect(120, 0, 150, 32)) != 0 {
+	if notchWhitePixels(img, image.Rect(30, 0, 120, 32)) == 0 || notchWhitePixels(img, image.Rect(0, 0, 30, 32))+notchWhitePixels(img, image.Rect(120, 0, 150, 32)) != 0 {
 		t.Fatal("long-line progress is either offscreen or escaped the lyric box")
 	}
 	before := append([]byte(nil), img.Pix...)
@@ -501,7 +523,7 @@ func TestNotchWordViews(t *testing.T) {
 				tt.Frame()
 				tt.Advance(time.Second)
 				r, ok := tt.Find(line.Text)
-				if !ok || r.W <= 0 || r.H <= 0 || notchGoldPixels(tt.Image(), image.Rect(int(r.X), int(r.Y), int(r.X+r.W), int(r.Y+r.H))) == 0 {
+				if !ok || r.W <= 0 || r.H <= 0 || notchWhitePixels(tt.Image(), image.Rect(int(r.X), int(r.Y), int(r.X+r.W), int(r.Y+r.H))) == 0 {
 					t.Fatalf("lyric is inaccessible or has no visible word fill: %+v", r)
 				}
 				if dir := os.Getenv("NM_FRAMES"); dir != "" {
