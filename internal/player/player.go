@@ -5,7 +5,10 @@ import (
 	"errors"
 	"math"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -40,8 +43,14 @@ type Player struct {
 	Normalize func() string
 	// PlaybackFade reports whether playback operations should fade.
 	PlaybackFade func() bool
+	// Media receives what the system's media controls show. Nil uses
+	// MyGo's cross-platform integration.
+	Media Media
 	// Cache keeps the songs played, if set.
 	Cache *Cache
+	// Offline returns a downloaded file for a track, preferred over the
+	// song cache and network stream.
+	Offline func(id int64) (path string, ok bool)
 	// Changed, if set, hears that what plays, where it is or whether it
 	// plays changed.
 	Changed func()
@@ -54,6 +63,7 @@ type Player struct {
 	volume  float64
 
 	queueVersion     uint64
+	queueSession     uint64 // changes only when replacing the queue, invalidating pending undos
 	sessionSnapVer   uint64
 	sessionSnapQueue []qqmusic.Track
 	sessionSnapOrder []int
@@ -179,6 +189,7 @@ func (p *Player) SuspendForCacheMove() (wait func(context.Context), resume func(
 		return wait, noopResume
 	}
 	return wait, func() {
+		p.queueSession++
 		p.queue, p.order = slices.Clone(sess.Queue), slices.Clone(sess.Order)
 		p.markQueueChanged()
 		if p.radioIDs != nil {
@@ -196,14 +207,14 @@ func (p *Player) sync() {
 		defer p.Changed()
 	}
 	if p.track == nil {
-		mygo.NowPlaying.Clear()
+		p.media().Clear()
 		return
 	}
 	state := mygo.PlaybackPaused
 	if p.playing {
 		state = mygo.PlaybackPlaying
 	}
-	mygo.NowPlaying.SetPlayback(state, p.Position())
+	p.media().SetPlayback(state, p.Position())
 }
 
 // announce shows the system the track, and its cover once loaded.
@@ -212,7 +223,7 @@ func (p *Player) announce(t *qqmusic.Track, artwork []byte) {
 	if p.playing {
 		state = mygo.PlaybackPlaying
 	}
-	mygo.NowPlaying.Set(mygo.NowPlayingInfo{
+	p.media().Show(MediaInfo{
 		Title:    t.Name,
 		Artist:   t.ArtistNames(),
 		Album:    t.Album.Name,
@@ -267,6 +278,7 @@ func (p *Player) PlayQueue(tracks []qqmusic.Track, start int) {
 	p.playRequest++
 	p.endRadio()
 	start = min(max(start, 0), len(tracks)-1)
+	p.queueSession++
 	p.queue = append([]qqmusic.Track(nil), tracks...)
 	p.order = make([]int, len(p.queue))
 	for i := range p.order {
@@ -348,6 +360,7 @@ func (p *Player) Remove(i int) {
 	p.queue, p.order = newQueue, newOrder
 	p.markQueueChanged()
 	if len(p.queue) == 0 {
+		p.queueSession++
 		p.stop()
 		p.gen++
 		p.endRadio()
@@ -403,6 +416,7 @@ func (p *Player) RadioFrom(name string, tracks []qqmusic.Track, feed func(got fu
 	}
 	p.playRequest++
 	p.endRadio()
+	p.queueSession++
 	p.queue, p.order, p.at = []qqmusic.Track{*p.track}, []int{0}, 0
 	p.markQueueChanged()
 	p.indexRadioQueue()
@@ -428,6 +442,7 @@ func (p *Player) EndRadio() {
 	}
 	awaiting := p.awaiting
 	p.endRadio()
+	p.queueSession++
 	if p.at >= 0 && p.at+1 < len(p.order) {
 		kept := make([]qqmusic.Track, p.at+1)
 		for i, k := range p.order[:p.at+1] {
@@ -985,7 +1000,7 @@ func (p *Player) loadSkipping(at, skipped int, play bool, from time.Duration) {
 	normalize := p.Normalize != nil && p.Normalize() != NormalizeOff
 	ctx, cancel := context.WithCancel(trackCtx)
 	go func() {
-		info, s, loudness, err := openTrack(ctx, cache, t, level, normalize)
+		info, s, loudness, err := openTrackWithOffline(ctx, cache, p.Offline, t, level, normalize)
 		p.post(func() {
 			if ctx.Err() != nil {
 				if s != nil {
@@ -1065,6 +1080,10 @@ const loudnessWait = 50 * time.Millisecond
 // openTrack opens track t's audio at level: kept in the cache, or else
 // streamed into it, and kept once it has all come in.
 func openTrack(ctx context.Context, cache *Cache, t qqmusic.Track, level string, normalize bool) (*qqmusic.Stream, stream, <-chan *qqmusic.Loudness, error) {
+	return openTrackWithOffline(ctx, cache, nil, t, level, normalize)
+}
+
+func openTrackWithOffline(ctx context.Context, cache *Cache, offline func(int64) (string, bool), t qqmusic.Track, level string, normalize bool) (*qqmusic.Stream, stream, <-chan *qqmusic.Loudness, error) {
 	// Resolve loudness while the audio opens, including for songs already on
 	// disk. A failed metadata request leaves the stream's gain unchanged.
 	var loudness <-chan *qqmusic.Loudness
@@ -1081,6 +1100,47 @@ func openTrack(ctx context.Context, cache *Cache, t qqmusic.Track, level string,
 			result <- &v
 		}()
 	}
+	finish := func(dl *download, info *qqmusic.Stream) (*qqmusic.Stream, stream, <-chan *qqmusic.Loudness, error) {
+		s, err := openStream(dl, t.Duration)
+		if err != nil {
+			dl.Close()
+			return nil, nil, nil, err
+		}
+		if loudness != nil {
+			timer := time.NewTimer(loudnessWait)
+			defer timer.Stop()
+			select {
+			case v := <-loudness:
+				if v != nil {
+					info = withLoudness(info, *v)
+				}
+				loudness = nil
+			case <-timer.C:
+			case <-ctx.Done():
+				s.Close()
+				return nil, nil, nil, ctx.Err()
+			}
+		}
+		return info, s, loudness, nil
+	}
+	if offline != nil {
+		if path, ok := offline(t.ID); ok {
+			if f, err := os.Open(path); err == nil {
+				stat, statErr := f.Stat()
+				if statErr == nil && stat.Mode().IsRegular() && stat.Size() > 0 {
+					ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(path)), ".")
+					info := &qqmusic.Stream{Size: stat.Size(), Type: ext, Level: level}
+					dl := opened(f, stat.Size())
+					if got, s, late, err := finish(dl, info); err == nil {
+						return got, s, late, nil
+					}
+					// A damaged download falls through to the cache or network.
+				} else {
+					f.Close()
+				}
+			}
+		}
+	}
 	dl, info, ok := cache.lookup(t.ID, level)
 	if !ok {
 		var err error
@@ -1090,27 +1150,7 @@ func openTrack(ctx context.Context, cache *Cache, t qqmusic.Track, level string,
 		}
 		dl = cache.download(ctx, t.ID, info)
 	}
-	s, err := openStream(dl, t.Duration)
-	if err != nil {
-		dl.Close()
-		return nil, nil, nil, err
-	}
-	if loudness != nil {
-		timer := time.NewTimer(loudnessWait)
-		defer timer.Stop()
-		select {
-		case v := <-loudness:
-			if v != nil {
-				info = withLoudness(info, *v)
-			}
-			loudness = nil
-		case <-timer.C:
-		case <-ctx.Done():
-			s.Close()
-			return nil, nil, nil, ctx.Err()
-		}
-	}
-	return info, s, loudness, nil
+	return finish(dl, info)
 }
 
 var (
@@ -1189,6 +1229,7 @@ func (p *Player) Restore(s Session) {
 		}
 		seen[i] = true
 	}
+	p.queueSession++
 	p.queue, p.order = s.Queue, s.Order
 	p.markQueueChanged()
 	if p.radioIDs != nil {

@@ -113,6 +113,10 @@ func (a *app) searchFor(r route) {
 		a.loadSearch(r, true)
 		return
 	}
+	if a.mobile {
+		a.mobileSearchRoute(r)
+		return
+	}
 	a.switchRoot(r)
 }
 

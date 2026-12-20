@@ -70,6 +70,10 @@ func (a *app) moreLikedAlbums(d *likedAlbumData) {
 }
 
 func (a *app) likedPlaylistPage(id int64) {
+	if a.mobile {
+		a.mobileLikedPlaylistPage(id)
+		return
+	}
 	pl := a.playlists[id]
 	content := route{page: pagePlaylist, id: id}
 	header := func() {
@@ -122,7 +126,17 @@ func (a *app) likedPlaylistPage(id int64) {
 	a.trackRowsWithKey(content, &a.likedScroll.songs, pl.Tracks, true, header)
 }
 
+func (a *app) likedAlbumsPage() {
+	if a.mobile {
+		a.mobileLikedAlbumsPage()
+	}
+}
+
 func (a *app) likedCollectionHeader(id int64) {
+	if a.mobile {
+		a.mobileLikedHeader(id)
+		return
+	}
 	p := a.pal
 	pl := a.playlists[id]
 	loaded := pl != nil
@@ -259,7 +273,7 @@ func (a *app) albumLikeAnswered(uid int64, d *albumData, liked bool, err error) 
 	d.liked, d.likeKnown = liked, true
 	// Re-read the collection next time; its ordering belongs to QQ Music.
 	a.likedAlbums = nil
-	if a.route.page == pagePlaylist && a.route.tab == 1 && a.isLikedPlaylist(a.route.id) {
+	if a.route.page == pageLikedAlbums || a.route.page == pagePlaylist && a.route.tab == 1 && a.isLikedPlaylist(a.route.id) {
 		a.loadLikedAlbums(false)
 	}
 }
@@ -325,6 +339,9 @@ func (a *app) toggleLike(tr *qqmusic.Track) {
 	gen := a.likeGen[id] + 1
 	a.likeGen[id] = gen
 	a.setLiked(id, like)
+	if a.media != nil {
+		a.media.refresh()
+	}
 	go func() {
 		err := likeSong(id, like)
 		a.post(func() {
@@ -334,6 +351,9 @@ func (a *app) toggleLike(tr *qqmusic.Track) {
 			if err != nil {
 				a.setLiked(id, !like)
 				a.toast = "操作失败，请稍后再试"
+				if a.media != nil {
+					a.media.refresh()
+				}
 				return
 			}
 			if a.pl != nil && a.pl.Cache != nil {

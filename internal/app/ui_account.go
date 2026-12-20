@@ -6,6 +6,7 @@ import (
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 
+	"lilt/internal/player"
 	"lilt/internal/qqmusic"
 )
 
@@ -37,17 +38,17 @@ type accountRestoreState struct {
 var beginLoginQR = qqmusic.QRKey
 var beginWechatLoginQR = qqmusic.WechatQRKey
 
-// Restoration tests isolate credential reads and the page loads that follow a recovered account.
+// Restoration tests isolate local credentials and remote validation.
 var restoreLoginSession = qqmusic.RestoreSession
+var readLocalLoginAccount = qqmusic.LocalAccount
 var readLoginAccount = qqmusic.Account
-var applyLoginProfile = (*app).signedIn
 
 // boot signs in with the session in the keychain, if any, then loads the
 // home page for whoever is listening.
 func (a *app) boot() {
 	a.homeLoading = true
+	a.accountRestore.boot = true
 	a.refreshView()
-	a.preloadPublicHomeCache()
 	a.startAccountRestore(true)
 }
 
@@ -61,6 +62,10 @@ func (a *app) startAccountRestore(boot bool) {
 	a.accountRestore.boot = boot
 	gen := a.accountRestore.gen
 	reload := boot || a.accountRestore.reload
+	var cache *player.Cache
+	if a.pl != nil {
+		cache = a.pl.Cache
+	}
 	go func() {
 		var prof *qqmusic.Profile
 		var err error
@@ -68,16 +73,62 @@ func (a *app) startAccountRestore(boot bool) {
 		if reload {
 			saved, err = restoreLoginSession()
 		}
-		if err == nil && saved {
-			prof, err = readLoginAccount()
+		if err != nil || !saved {
+			a.post(func() {
+				if !a.acceptAccountRestore(gen, nil, err) {
+					return
+				}
+				if err != nil && qqmusic.SessionNeedsLogin(err) && a.homeAccount != nil {
+					a.discardHomePreview()
+					return
+				}
+				if boot || err == nil {
+					a.signedIn(a.profile)
+					a.setAccountRestoreError(err)
+				} else {
+					a.settleHome()
+				}
+			})
+			return
+		}
+		local := readLocalLoginAccount()
+		if local != nil && local.UserID <= 0 {
+			local = nil
+		}
+		uid := int64(0)
+		if local != nil {
+			uid = local.UserID
+		}
+		catalog, feed := readHomeSnapshot(cache, uid)
+		a.post(func() {
+			if gen != a.accountRestore.gen || !a.accountRestore.loading {
+				return
+			}
+			a.previewHome(local, catalog, feed)
+		})
+		prof, err = readLoginAccount()
+		if prof != nil && prof.UserID <= 0 {
+			prof = nil
 		}
 		a.post(func() {
 			if !a.acceptAccountRestore(gen, prof, err) {
 				return
 			}
-			if boot || err == nil {
-				applyLoginProfile(a, a.profile)
+			if boot && err != nil {
+				// Failed validation can keep a preview without going through signedIn.
+				a.restoreSession()
+			}
+			if err != nil && qqmusic.SessionNeedsLogin(err) {
+				a.discardHomePreview()
 				a.setAccountRestoreError(err)
+				return
+			}
+			if err == nil || boot && a.homeAccount == nil && a.profile == nil {
+				a.signedIn(a.profile)
+				a.setAccountRestoreError(err)
+			} else {
+				a.setAccountRestoreError(err)
+				a.settleHome()
 			}
 		})
 	}()
@@ -110,20 +161,45 @@ func (a *app) setAccountRestoreError(err error) {
 
 // signedIn shows what is personal to prof, or to nobody.
 func (a *app) signedIn(prof *qqmusic.Profile) {
+	if prof != nil && prof.UserID <= 0 {
+		prof = nil
+	}
+	sameVerified := prof != nil && a.profileVerified && a.homeAccount != nil && a.homeAccount.UserID == prof.UserID
+	samePreview := prof != nil && !a.profileVerified && a.homeAccount != nil && a.homeAccount.UserID == prof.UserID
 	a.accountRestore = accountRestoreState{gen: a.accountRestore.gen + 1}
+	if sameVerified {
+		a.profile, a.homeAccount, a.profileVerified = prof, prof, true
+		a.restoreSession()
+		if a.pl != nil && a.pl.Err() == qqmusic.ErrLoginRequired.Error() {
+			a.pl.ClearErr()
+		}
+		if a.liked == nil {
+			a.loadLiked(prof.UserID)
+		}
+		if a.mine == nil && a.saved == nil {
+			a.loadMine(prof.UserID)
+		}
+		if a.membership.userID != prof.UserID || (!a.membership.loaded && !a.membership.loading) {
+			a.ensureMembership()
+		}
+		if a.homeCache.hydrated {
+			a.refreshHomeNeeds()
+		} else {
+			a.loadHome()
+		}
+		return
+	}
 	a.profile = prof
+	a.profileVerified = prof != nil
+	a.homeAccount = prof
 	// Playback picks up where it was left, once the session that lets
 	// the listener play their songs is back.
 	a.restoreSession()
 	if prof != nil && a.pl != nil && a.pl.Err() == qqmusic.ErrLoginRequired.Error() {
 		a.pl.ClearErr()
 	}
-	a.mine, a.saved, a.recPlaylists, a.liked = nil, nil, nil, nil
-	a.daily = nil
-	a.homeAt = time.Time{}
-	a.homeCache = homeCacheState{}
+	a.mine, a.saved, a.liked = nil, nil, nil
 	a.likeGen = nil
-	a.clearSongShelves()
 	a.likedAlbums = nil
 	a.likedScroll = likedScrollState{}
 	// What the listener may play, and follows, changed: load the pages
@@ -135,14 +211,34 @@ func (a *app) signedIn(prof *qqmusic.Profile) {
 	a.purchasedScroll = [2]listScrollState{}
 	a.searches = map[route]*searchData{}
 	a.square = squareState{gen: a.square.gen + 1}
-	a.pageLRU = visitedPageLRU{}
-	a.load(a.route)
-	a.loadHome()
+	if samePreview {
+		if a.route.page != pageHome && a.route.page != pageDaily {
+			a.load(a.route)
+		}
+		if a.homeCache.hydrated {
+			a.refreshHomeNeeds()
+		} else {
+			a.loadHome()
+		}
+	} else {
+		a.recPlaylists = nil
+		a.daily = nil
+		a.homeCache = homeCacheState{}
+		a.clearSongShelves()
+		a.pageLRU = visitedPageLRU{}
+		a.loadHome()
+		if a.route.page != pageHome && a.route.page != pageDaily {
+			a.load(a.route)
+		}
+	}
 	if prof == nil {
+		a.resetMembership(0)
 		return
 	}
+	a.resetMembership(prof.UserID)
 	a.loadLiked(prof.UserID)
 	a.loadMine(prof.UserID)
+	a.loadMembership()
 }
 
 func (a *app) openLogin() {
@@ -152,7 +248,7 @@ func (a *app) openLogin() {
 func (a *app) openLoginChannel(wechat bool) {
 	if a.accountRestore.loading && a.accountRestore.boot {
 		// Choosing a fresh login must still finish startup if the QR is later dismissed.
-		applyLoginProfile(a, nil)
+		a.signedIn(nil)
 	}
 	a.accountRestore.gen++
 	a.accountRestore.loading = false
@@ -264,13 +360,39 @@ func (a *app) closeLoginSoon(gen int) {
 	}()
 }
 
+func (a *app) signOutDialog() {
+	open := a.viewToggle(&a.signOutOpen)
+	ui.DialogBase(open, func(backdrop, panel ui.Element) {
+		p := a.pal
+		backdrop.Style(style.Background(radixInk.Alpha(0.35)))
+		styleDialogPanel(panel.Key("sign-out"), p, 22)
+		if a.mobile {
+			a.mobileDialogBack(panel, func() { open.Set(false) })
+		}
+		panel.Style(style.Width(300), style.Padding(26, 20, 20, 20), style.Align(style.Center))
+		ui.Text("退出当前账号？").Style(style.FontSize(18), style.FontWeight(700))
+		ui.Row().Style(style.Width(style.Fill), style.Gap(12)).Children(func() {
+			pillButton(nil, "取消", radixSage(p.dark, 3), p.text).
+				Style(style.Width(0), style.Grow(1), style.Height(38), style.Justify(style.Center)).
+				AutoFocus().OnClick(func() { open.Set(false) })
+			pillButton(nil, "确认退出", radixRed(p.dark, 3), radixRed(p.dark, 11)).
+				Style(style.Width(0), style.Grow(1), style.Height(38), style.Justify(style.Center),
+					style.Hover(style.Background(radixRed(p.dark, 4)))).
+				OnClick(a.action(a.signOut))
+		})
+	})
+}
+
+var logout = qqmusic.Logout
+
 func (a *app) signOut() {
+	a.signOutOpen = false
 	if a.login.key != "" {
 		qqmusic.CancelQR(a.login.key)
 		a.login.key = ""
 	}
 	a.login.gen++
-	qqmusic.Logout()
+	logout()
 	a.signedIn(nil)
 }
 
@@ -372,7 +494,7 @@ func (a *app) accountMenuOpen() *ui.Signal[bool] {
 }
 
 // accountRow sits at the foot of the sidebar: who is signed in, with a
-// dropdown to open their page or sign out, or a way to sign in.
+// dropdown to view membership status or sign out, or a way to sign in.
 func (a *app) accountRow(glide *hoverGlideTarget) {
 	c := ui.Current()
 	p := a.pal
@@ -413,13 +535,17 @@ func (a *app) accountRow(glide *hoverGlideTarget) {
 		ui.Icon(iconUpDown).Style(style.Width(13), style.Height(13)).Style(style.TextColor(p.faint))
 	})
 	b.OnClick(func() {
-		open.Set(!open.Peek())
+		next := !open.Peek()
+		open.Set(next)
+		if next {
+			a.ensureMembership()
+		}
 	})
 	a.accountMenu(b, open)
 }
 
 // accountMenu drops up from the account row, as wide as it, in the colors
-// of the volume popover: the listener's own page and signing out.
+// of the volume popover: the listener's membership status and signing out.
 func (a *app) accountMenu(row ui.Element, open *ui.Signal[bool]) {
 	pop := popoverColors(a.pal.dark)
 	motion := ui.Animate(&ui.Transition{
@@ -463,16 +589,15 @@ func (a *app) accountMenu(row ui.Element, open *ui.Signal[bool]) {
 
 func (a *app) accountMenuItems(open *ui.Signal[bool], edge style.Color) (first, last ui.Element) {
 	if a.profile != nil {
-		home := a.menuItem(iconUser, "我的主页", "").OnClick(func() {
-			open.Set(false)
-			a.open(route{page: pageUser, id: a.profile.UserID})
+		ui.DynamicOn(a.membershipRevision, func(uint64) {
+			a.accountMembershipStatus()
 		})
 		ui.Box().Style(style.Height(0.5), style.Margin(4, 8), style.Background(edge))
 		exit := a.menuItem(iconSignOut, "退出登录", "").OnClick(a.action(func() {
 			open.Set(false)
-			a.signOut()
+			a.signOutOpen = true
 		}))
-		return home, exit
+		return exit, exit
 	}
 	r := a.accountRestore
 	if r.err != "" {
