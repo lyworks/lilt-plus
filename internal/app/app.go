@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -74,29 +75,35 @@ func (a *app) pageState() *pageScrollState {
 // on the main thread: by the views, and by goroutines through post.
 // sessionWrites owns the synchronized state of its persistence worker.
 type app struct {
-	mobile            bool
-	songSheet         *ui.Signal[*qqmusic.Track]
-	playlistSheet     *ui.Signal[*mobilePlaylistSheetItem]
-	mobileClearSheet  *ui.Signal[mobileClearTarget]
-	viewChanges       *ui.Signal[uint64]
-	artChanges        *ui.Signal[uint64]
-	commentsChanges   *ui.Signal[uint64]
-	membershipChanges *ui.Signal[uint64]
-	volumeChanges     *ui.Signal[float64]
-	win               *mygo.Window
-	mainHidden        bool
-	hiddenTrimTimer   *time.Timer
-	lastHiddenTrim    atomic.Int64
-	notch             *notch
-	desktopLyrics     *desktopLyrics
-	taskbarLyrics     *taskbarLyrics
-	menuBarLyrics     *menuBarLyrics
-	thumbnailBar      thumbnailBar
-	tray              *mygo.Tray // the icon in the menu bar or notification area, while it shows
-	art               *artCache
-	pl                *player.Player
-	media             *mobileMedia
-	pal               palette
+	mobile              bool
+	songSheet           *ui.Signal[*qqmusic.Track]
+	songSheetPID        int64
+	playlistSheet       *ui.Signal[*mobilePlaylistSheetItem]
+	mobileClearSheet    *ui.Signal[mobileClearTarget]
+	mobileBatchPlSheet  *ui.Signal[bool]
+	mobileBatchPlTracks []qqmusic.Track
+	viewChanges         *ui.Signal[uint64]
+	artChanges          *ui.Signal[uint64]
+	commentsChanges     *ui.Signal[uint64]
+	membershipChanges   *ui.Signal[uint64]
+	volumeChanges       *ui.Signal[float64]
+	win                 *mygo.Window
+	mainHidden          bool
+	hiddenTrimTimer     *time.Timer
+	lastHiddenTrim      atomic.Int64
+	keepRunning         func()
+	offPowerSource      func()
+	offPowerResume      func()
+	notch               *notch
+	desktopLyrics       *desktopLyrics
+	taskbarLyrics       *taskbarLyrics
+	menuBarLyrics       *menuBarLyrics
+	thumbnailBar        thumbnailBar
+	tray                *mygo.Tray // the icon in the menu bar or notification area, while it shows
+	art                 *artCache
+	pl                  *player.Player
+	media               *mobileMedia
+	pal                 palette
 
 	refreshWindowChrome func()
 	systemAppearance    mygo.ThemeSource
@@ -109,6 +116,7 @@ type app struct {
 	homeAccount     *qqmusic.Profile
 	membership      membershipState
 	mine, saved     []qqmusic.Playlist // the listener's playlists: made, and saved
+	playlistFavs    map[int64]*playlistFavorite
 	recPlaylists    []qqmusic.Playlist // playlists picked for the listener by the home feed
 	songShelves     *songShelfData
 	shelfPagers     map[*qqmusic.SongShelf]*songShelfPager
@@ -118,6 +126,7 @@ type app struct {
 	accountOpen     *ui.Signal[bool] // the dropdown of the account row shows
 	naming          nameDialog       // the name of a playlist asked for
 	deleting        deleteDialog     // whether to delete a playlist, asked
+	selection       selectionState   // shared reactive multi-select state (desktop & mobile)
 	liked           map[int64]bool   // the songs the listener likes
 	likeGen         map[int64]int
 	likedAlbums     *likedAlbumData
@@ -148,6 +157,9 @@ type app struct {
 	plStale         map[int64]bool
 	refreshingPl    map[int64]bool
 	plGen           map[int64]int
+	plEditGen       map[int64]int
+	plPendingEdits  map[int64]int
+	plNeedsResync   map[int64]bool
 	plEpoch         int
 	playAfterPl     map[int64]func() bool
 	loadingPl       map[int64]bool
@@ -165,20 +177,24 @@ type app struct {
 	pageStates map[route]*pageScrollState
 	pageLRU    visitedPageLRU
 	navScroll  *ui.ScrollState
+	sidebarSel *sidebarSelection // sidebar's selected-item highlight, gliding between items
 
 	mineCollapsed, savedCollapsed bool
 
-	query       string
-	searchBox   ui.Element
-	searchInput *ui.TextInputElement
-	searchFocus ui.Element
-	searchDraft *ui.Signal[string]
-	searches    map[route]*searchData // the results of each search, by its page
-	searched    route                 // the search last shown, which the sidebar goes back to
-	suggestions suggestState          // what the search field's query may be after
-	hotSearches hotSearchState        // PC hot search keywords shown on the empty search page
-	mineLoads   map[int64]*minePlaylistLoad
-	mineSlots   chan struct{}
+	query         string
+	searchBox     ui.Element
+	searchInput   *ui.TextInputElement
+	searchFocus   ui.Element
+	searchDraft   *ui.Signal[string]
+	searches      map[route]*searchData // the results of each search, by its page
+	searched      route                 // the search last shown, which the sidebar goes back to
+	suggestions   suggestState          // what the search field's query may be after
+	mobileSuggest mobileSuggestState    // inline search suggestions on the mobile Search page
+	trackLocate   *trackLocateTarget    // playlist track a search jump is locating
+	locateFlash   trackLocateFlash      // brief highlight on the located track row
+	hotSearches   hotSearchState        // PC hot search keywords shown on the empty search page
+	mineLoads     map[int64]*minePlaylistLoad
+	mineSlots     chan struct{}
 
 	nowPlaying  bool
 	npView      *nowPlayingState
@@ -224,7 +240,7 @@ type app struct {
 
 	rowBars          barState
 	activePageScroll *ui.Signal[*ui.ScrollState]
-	collectionTabs   *ui.Animated
+	segmentSlides    map[segmentKey]*segmentSlide
 	barScrub         scrubState
 	npScrub          scrubState
 	backdropCache    backdropCache // the backdrop of Now Playing, as last painted
@@ -237,7 +253,7 @@ type app struct {
 	settings                      settings
 	settingsWin                   *mygo.Window
 	settingsPane                  ui.Element
-	appearanceSlide               segmentSlide
+	cacheMu                       sync.RWMutex
 	cacheUsed                     int64  // the bytes the song cache takes, -1 until measured
 	cacheDirError                 string // a directory selection that could not be applied
 	cacheMoving                   bool
@@ -248,6 +264,13 @@ type app struct {
 	cacheMoveTimer                *time.Timer
 	update                        appUpdate
 	downloads                     *downloadManager
+	downloadChanges               *ui.Signal[uint64]
+	downloadProgressPending       atomic.Bool
+	downloadProgMu                sync.Mutex
+	downloadProg                  map[int64]*ui.Signal[downloadProgress]
+	downloadPendingProg           map[int64]downloadProgress
+	localMusic                    *localMusicLibrary
+	localScanning                 atomic.Bool
 	cachedTracks                  *cachedTrackStore
 	cachedTrackKey                string
 
@@ -299,6 +322,98 @@ func (a *app) artRevision() uint64 {
 func (a *app) refreshArt() {
 	if a.artChanges != nil {
 		a.artChanges.Set(a.artChanges.Peek() + 1)
+	}
+}
+
+type downloadProgress struct {
+	Done  int64
+	Total int64
+}
+
+func (a *app) playerCache() *player.Cache {
+	a.cacheMu.RLock()
+	defer a.cacheMu.RUnlock()
+	if a.pl == nil {
+		return nil
+	}
+	return a.pl.Cache
+}
+
+func (a *app) setPlayerCache(cache *player.Cache) {
+	a.cacheMu.Lock()
+	if a.pl != nil {
+		a.pl.Cache = cache
+	}
+	a.cacheMu.Unlock()
+}
+
+func (a *app) downloadRevision() uint64 {
+	if a.downloadChanges == nil {
+		a.downloadChanges = ui.NewSignal(uint64(0))
+	}
+	return a.downloadChanges.Get()
+}
+
+func (a *app) refreshDownloads() {
+	if a.downloadChanges != nil {
+		a.downloadChanges.Set(a.downloadChanges.Peek() + 1)
+	}
+}
+
+// downloadProgressSignal returns a per-task progress signal updated only on
+// byte ticks without bumping viewRevision or rebuilding the queue list.
+func (a *app) downloadProgressSignal(id int64, initDone, initTotal int64) *ui.Signal[downloadProgress] {
+	if a.downloadProg == nil {
+		a.downloadProg = map[int64]*ui.Signal[downloadProgress]{}
+	}
+	sig, ok := a.downloadProg[id]
+	if !ok {
+		sig = ui.NewSignal(downloadProgress{Done: initDone, Total: initTotal})
+		a.downloadProg[id] = sig
+	}
+	return sig
+}
+
+func (a *app) enqueueDownloadProgress(id, done, total int64) {
+	a.downloadProgMu.Lock()
+	if a.downloadPendingProg == nil {
+		a.downloadPendingProg = map[int64]downloadProgress{}
+	}
+	a.downloadPendingProg[id] = downloadProgress{Done: done, Total: total}
+	a.downloadProgMu.Unlock()
+
+	if a.downloadProgressPending.CompareAndSwap(false, true) {
+		a.postDownload(func() {
+			a.downloadProgressPending.Store(false)
+			a.downloadProgMu.Lock()
+			pending := a.downloadPendingProg
+			a.downloadPendingProg = nil
+			a.downloadProgMu.Unlock()
+			if len(pending) == 0 {
+				return
+			}
+			if a.downloadProg == nil {
+				a.downloadProg = map[int64]*ui.Signal[downloadProgress]{}
+			}
+			for taskID, prog := range pending {
+				if sig, ok := a.downloadProg[taskID]; ok {
+					sig.Set(prog)
+				} else {
+					a.downloadProg[taskID] = ui.NewSignal(prog)
+				}
+			}
+		})
+	}
+}
+
+func (a *app) pruneDownloadProgressSignals() {
+	if len(a.downloadProg) == 0 || a.downloads == nil {
+		return
+	}
+	for id := range a.downloadProg {
+		if status, ok := a.downloads.TaskStatus(id); !ok || status != downloadRunning {
+			delete(a.downloadProg, id)
+		}
 	}
 }
 
@@ -395,6 +510,23 @@ func (a *app) post(fn func()) {
 	})
 }
 
+// postDownload runs fn on the main thread and invalidates only the main window
+// without bumping viewRevision, so download byte progress and queue updates
+// never rebuild the active page.
+func (a *app) postDownload(fn func()) {
+	if a.postFn != nil {
+		a.postFn(fn)
+		return
+	}
+	if a.win == nil {
+		return
+	}
+	a.win.Update(func() {
+		fn()
+		invalidateWindow(a.win)
+	})
+}
+
 // postArt runs fn on the main thread and redraws only windows that render
 // artwork, avoiding desktop/taskbar lyric and settings redraw storms while
 // browsing cover grids.
@@ -454,8 +586,8 @@ func (a *app) postComments(fn func() bool) {
 	})
 }
 
-// postMembership runs fn on the main thread and refreshes only membership
-// bindings, so opening the account popover never rebuilds the page behind it.
+// Membership details refresh independently. Only a change in playback
+// access also refreshes the page from acceptMembership.
 func (a *app) postMembership(fn func() bool) {
 	apply := func() bool {
 		if !fn() {
@@ -509,9 +641,41 @@ func (a *app) redraw() {
 
 var invalidateWindow = (*mygo.Window).Invalidate
 
+var acquireKeepRunning = func(reason string) func() {
+	return mygo.Power.KeepRunning(reason)
+}
+
+var acPowerOnline = systemACPowerOnline
+
+// syncKeepRunning opts desktop playback out of background OS power throttling
+// (Windows EcoQoS / macOS App Nap) on AC power while audio is playing, loading,
+// or fading out. On battery power it releases the hold so the OS can save
+// battery while WASAPI MMCSS still protects the audio render thread.
+func (a *app) syncKeepRunning() {
+	if a.mobile || !supportsDesktopKeepRunning || a.win == nil || a.quitting {
+		return
+	}
+	want := a.pl != nil && a.pl.ActiveAudio() && acPowerOnline()
+	if want {
+		if a.keepRunning == nil {
+			a.keepRunning = acquireKeepRunning("播放音乐")
+		}
+		return
+	}
+	a.releaseKeepRunning()
+}
+
+func (a *app) releaseKeepRunning() {
+	if a.keepRunning != nil {
+		a.keepRunning()
+		a.keepRunning = nil
+	}
+}
+
 // Remember following before a hidden window can discard its scroll layout.
 func (a *app) suspendMainWindow() {
 	a.mainHidden = true
+	setUIThreadFocused(false)
 	if !a.lyricBrowse {
 		a.lyricResume = true
 	}
@@ -556,6 +720,7 @@ func (a *app) resumeMainWindow() {
 func (a *app) playerChanged() {
 	a.rememberCurrentTrack()
 	a.notePlayback()
+	a.syncKeepRunning()
 	a.syncThumbnailBar()
 	if a.notch != nil {
 		a.notch.lyricRevision++
@@ -620,6 +785,7 @@ func newApp(mobile bool) *app {
 func (a *app) initPlayer() {
 	a.art = newArtCache(a.postArt)
 	a.pl = player.New(a.post)
+	a.pl.CanPlay = a.canPlay
 	a.pl.Quality = func() string { return a.settings.Quality }
 	a.pl.Normalize = func() string { return a.settings.volumeBalance() }
 	a.pl.PlaybackFade = func() bool { return a.settings.PlaybackFade }
@@ -654,9 +820,7 @@ func Run() error {
 	mygo.App.WhenReady(func() {
 		a.settings = loadSettings()
 		a.loadRecent()
-		if mobile {
-			a.prepareMobile()
-		} else {
+		if !mobile {
 			a.prepareDesktop()
 		}
 		a.applyAppearance()
@@ -670,6 +834,15 @@ func Run() error {
 	})
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		a.quitting = true
+		setUIThreadFocused(false)
+		if a.offPowerSource != nil {
+			a.offPowerSource()
+			a.offPowerSource = nil
+		}
+		if a.offPowerResume != nil {
+			a.offPowerResume()
+			a.offPowerResume = nil
+		}
 		a.destroyMenuBarLyrics()
 		if a.hiddenTrimTimer != nil {
 			a.hiddenTrimTimer.Stop()
@@ -689,6 +862,10 @@ func Run() error {
 		a.settings.save()
 		a.saveSession()
 		a.saveRecent()
+		if a.downloads != nil {
+			a.downloads.Close()
+		}
+		a.flushLocalStores()
 		qqmusic.FlushLoudnessCache()
 	})
 	// Windows leaves an icon in the notification area after its app until

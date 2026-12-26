@@ -5,10 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
+
+	"lilt/internal/qqmusic"
 )
 
 // settings are the listener's choices, kept in settings.json in the user
@@ -56,6 +59,9 @@ type settings struct {
 	// Quality is the level of the streams: standard, higher, exhigh,
 	// lossless or hires.
 	Quality string `json:"quality"`
+	// DownloadQuality is the level downloads save at; empty follows Quality so
+	// existing installs keep their level.
+	DownloadQuality string `json:"downloadQuality,omitempty"`
 	// Appearance is light, dark, or system to follow the system.
 	Appearance string `json:"appearance"`
 	// MobileGlassStyle selects the mobile bottom dock's liquid or frosted glass.
@@ -63,11 +69,7 @@ type settings struct {
 	MobileGlassStyle string `json:"mobileGlassStyle,omitempty"`
 	// SidebarMaterial selects solid or the platform's available translucent materials.
 	SidebarMaterial string `json:"sidebarMaterial,omitempty"`
-	// Smoke makes the progress bars comets trailing smoke as music plays,
-	// for a few percent of a core: the listener turns it on.
-	Smoke bool `json:"smoke"`
-	// ProgressEffect selects the progress bar's look. Empty keeps the old
-	// Smoke choice when reading settings saved before the effect selector.
+	// ProgressEffect styles playback progress and the Now Playing volume slider.
 	ProgressEffect string `json:"progressEffect,omitempty"`
 	// LyricsStage shows lyrics on the stage, Folia's style, in Now
 	// Playing, rather than scrolling.
@@ -91,9 +93,11 @@ type settings struct {
 	Normalize bool `json:"volumeBalance"`
 	// VolumeBalance selects how far QQ's measured loudness is lifted.
 	VolumeBalance string `json:"volumeBalanceMode,omitempty"`
-	// Fog is the old backdrop switch, kept for settings saved before the selector.
+	// Fog is the old backdrop switch, kept so settings saved before the
+	// selector still load; it now selects the flow.
 	Fog bool `json:"fog"`
-	// BackdropStyle selects how Now Playing paints the cover behind it.
+	// BackdropStyle selects how Now Playing paints the cover behind it:
+	// still, or flow when the backdrop switch is on.
 	BackdropStyle string `json:"backdropStyle,omitempty"`
 	// AppIcon is where the app's icon shows on macOS (appIcons); elsewhere
 	// it is always in the notification area.
@@ -108,15 +112,16 @@ type settings struct {
 	// A pointer to an empty string means restore the platform's default.
 	PendingCacheDir *string `json:"pendingCacheDir,omitempty"`
 	// SearchHistory keeps submitted keywords, most recent first.
-	SearchHistory    []string  `json:"searchHistory,omitempty"`
-	AutoCheckUpdates *bool     `json:"autoCheckUpdates,omitempty"`
-	LastUpdateCheck  time.Time `json:"lastUpdateCheck,omitempty"`
+	SearchHistory          []string  `json:"searchHistory,omitempty"`
+	AutoCheckUpdates       *bool     `json:"autoCheckUpdates,omitempty"`
+	LastUpdateCheck        time.Time `json:"lastUpdateCheck,omitempty"`
+	DismissedUpdateVersion string    `json:"dismissedUpdateVersion,omitempty"`
 
 	path string // where they were loaded from, and are saved to
 }
 
 func defaultSettings() settings {
-	return settings{MenuBarLyrics: isLiltPlus() && runtime.GOOS == "darwin", NotchActivity: true, Quality: "exhigh", Appearance: "system", SidebarMaterial: "acrylic", Volume: 0.8, PlaybackFade: true, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048}
+	return settings{MenuBarLyrics: isLiltPlus() && runtime.GOOS == "darwin", NotchActivity: true, Quality: "exhigh", Appearance: "system", SidebarMaterial: "acrylic", ProgressEffect: progressGlass, Volume: 0.8, PlaybackFade: true, Normalize: true, AppIcon: "dock-and-menubar", CacheMB: 2048}
 }
 
 func (s settings) autoCheckUpdates() bool {
@@ -154,59 +159,53 @@ func (s *settings) setVolumeBalance(mode string) {
 }
 
 const (
-	progressStandard = "standard"
-	progressSmoke    = "smoke"
 	progressSquiggly = "squiggly"
+	progressGlass    = "glass"
 )
 
 var progressEffects = []struct{ id, label string }{
-	{progressStandard, "标准"},
-	{progressSmoke, "烟雾"},
+	{progressGlass, "标准"},
 	{progressSquiggly, "波浪"},
 }
 
 func (s settings) progressEffect() string {
-	switch s.ProgressEffect {
-	case progressStandard, progressSmoke, progressSquiggly:
-		return s.ProgressEffect
+	if s.ProgressEffect == progressSquiggly {
+		return progressSquiggly
 	}
-	if s.Smoke {
-		return progressSmoke
-	}
-	return progressStandard
+	// Unset and retired standard/smoke choices use the new default.
+	return progressGlass
 }
 
 func (s *settings) setProgressEffect(effect string) {
 	s.ProgressEffect = effect
-	s.Smoke = effect == progressSmoke
 }
 
 const (
-	backdropFrosted = "frosted"
-	backdropFlow    = "flow"
-	backdropFog     = "fog"
+	// backdropStill holds the flow on its first frame. Its saved id stays
+	// "frosted" so settings written before the default matched the flow still load.
+	backdropStill = "frosted"
+	backdropFlow  = "flow"
+	// legacyBackdropFog is the removed fog backdrop; it was animated, so it
+	// loads as the flow.
+	legacyBackdropFog = "fog"
 )
-
-var backdropStyles = []struct{ id, label string }{
-	{backdropFrosted, "关闭"},
-	{backdropFlow, "流光"},
-	{backdropFog, "烟雾"},
-}
 
 func (s settings) backdropStyle() string {
 	switch s.BackdropStyle {
-	case backdropFrosted, backdropFlow, backdropFog:
+	case backdropStill, backdropFlow:
 		return s.BackdropStyle
+	case legacyBackdropFog:
+		return backdropFlow
 	}
 	if s.Fog {
-		return backdropFog
+		return backdropFlow
 	}
-	return backdropFrosted
+	return backdropStill
 }
 
 func (s *settings) setBackdropStyle(style string) {
 	s.BackdropStyle = style
-	s.Fog = style == backdropFog
+	s.Fog = false
 }
 
 func settingsPath() (string, error) {
@@ -271,6 +270,7 @@ func loadSettings() settings {
 		s.path = path
 		s.readLegacyUpdateSettings()
 	}
+	s.ProgressEffect = s.progressEffect()
 	s.normalizeLyrics()
 	return s
 }
@@ -426,6 +426,32 @@ var qualityLevels = []struct{ level, label string }{
 	{"exhigh", "极高（320k）"},
 	{"lossless", "无损（FLAC）"},
 	{"hires", "Hi-Res（FLAC）"},
+}
+
+// qualityOptions returns the shared level labels and the index matching current,
+// falling back to exhigh when current is not listed.
+func qualityOptions(current string) ([]string, int) {
+	labels := make([]string, len(qualityLevels))
+	selected := 1
+	for i, q := range qualityLevels {
+		labels[i] = q.label
+		if q.level == current {
+			selected = i
+		}
+	}
+	return labels, selected
+}
+
+// downloadQuality returns the configured download level, following playback
+// until a download level is chosen and falling back to exhigh.
+func (s settings) downloadQuality() string {
+	if slices.Contains(qqmusic.Levels, s.DownloadQuality) {
+		return s.DownloadQuality
+	}
+	if slices.Contains(qqmusic.Levels, s.Quality) {
+		return s.Quality
+	}
+	return "exhigh"
 }
 
 // cacheLimits are the sizes the song cache may take, in megabytes.

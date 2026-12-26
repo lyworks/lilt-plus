@@ -97,6 +97,105 @@ func TestUnfavoritePlaylistRequiresAccountAndID(t *testing.T) {
 	}
 }
 
+// Favoriting uses the collection endpoint and validates its result instead of trusting the gateway.
+func TestFavoritePlaylist(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data any
+		ok   bool
+	}{
+		{"success", map[string]any{"result": 0, "v_failedPlaylistId": []int64{}}, true},
+		{"rejected", map[string]any{"result": 1, "v_failedPlaylistId": []int64{}}, false},
+		{"failed ID", map[string]any{"result": 0, "v_failedPlaylistId": []int64{901}}, false},
+		{"missing result", map[string]any{"v_failedPlaylistId": []int64{}}, false},
+		{"missing failed list", map[string]any{"result": 0}, false},
+		{"null failed list", map[string]any{"result": 0, "v_failedPlaylistId": nil}, false},
+		{"invalid result", map[string]any{"result": "0", "v_failedPlaylistId": []int64{}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writes := 0
+			fakeLibraryModuleRPC(t, func(module, method string, param map[string]json.RawMessage) any {
+				writes++
+				if module != "music.musicasset.PlaylistFavWrite" || method != "FavPlaylist" {
+					t.Errorf("wrong favorite endpoint: %s/%s", module, method)
+				}
+				if string(param["uin"]) != `"10001"` || string(param["v_playlistId"]) != "[901]" {
+					t.Errorf("wrong account or public playlist ID: %v", param)
+				}
+				return tc.data
+			})
+			if err := FavoritePlaylist(901); (err == nil) != tc.ok {
+				t.Fatalf("FavoritePlaylist error = %v, success wanted = %v", err, tc.ok)
+			}
+			if writes != 1 {
+				t.Fatalf("performed %d writes; want exactly one", writes)
+			}
+		})
+	}
+}
+
+// Playlist favorite status reads the boolean entry keyed by the numeric playlist ID and rejects malformed replies.
+func TestPlaylistFavorited(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data any
+		want bool
+		ok   bool
+	}{
+		{"favorited", map[string]any{"m_fan": map[string]bool{"901": true}}, true, true},
+		{"not favorited", map[string]any{"m_fan": map[string]bool{"901": false}}, false, true},
+		{"missing entry", map[string]any{"m_fan": map[string]bool{}}, false, false},
+		{"missing map", map[string]any{}, false, false},
+		{"non-bool entry", map[string]any{"m_fan": map[string]any{"901": "true"}}, false, false},
+		{"null entry", map[string]any{"m_fan": map[string]any{"901": nil}}, false, false},
+		{"malformed map", map[string]any{"m_fan": []int{901}}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reads := 0
+			fakeLibraryModuleRPC(t, func(module, method string, param map[string]json.RawMessage) any {
+				reads++
+				if module != "music.musicasset.PlaylistFavRead" || method != "IsPlaylistFan" {
+					t.Errorf("wrong favorite status endpoint: %s/%s", module, method)
+				}
+				if string(param["v_tid"]) != "[901]" {
+					t.Errorf("wrong public playlist ID: %v", param)
+				}
+				return tc.data
+			})
+			got, err := PlaylistFavorited(901)
+			if (err == nil) != tc.ok || got != tc.want {
+				t.Fatalf("PlaylistFavorited = %v, %v; want %v, ok %v", got, err, tc.want, tc.ok)
+			}
+			if reads != 1 {
+				t.Fatalf("performed %d reads; want exactly one", reads)
+			}
+		})
+	}
+}
+
+// Invalid IDs and signed-out requests never send playlist favorite writes or status reads.
+func TestFavoritePlaylistRequiresAccountAndID(t *testing.T) {
+	fakeLibraryRPC(t, func(method string, param map[string]json.RawMessage) any {
+		t.Errorf("unexpected request %s", method)
+		return nil
+	})
+	for _, id := range []int64{0, -1} {
+		if err := FavoritePlaylist(id); err == nil {
+			t.Fatalf("accepted invalid favorite playlist ID %d", id)
+		}
+		if _, err := PlaylistFavorited(id); err == nil {
+			t.Fatalf("accepted invalid favorite status playlist ID %d", id)
+		}
+	}
+	setSession(Session{})
+	if err := FavoritePlaylist(901); err == nil {
+		t.Fatal("allowed a signed-out favorite write")
+	}
+	if _, err := PlaylistFavorited(901); err == nil {
+		t.Fatal("allowed a signed-out favorite status read")
+	}
+}
+
 // Favorite playlist names use name rather than dirName, which previously left their sidebar rows blank.
 func TestUserPlaylistsPreservesNames(t *testing.T) {
 	fakeLibraryRPC(t, func(method string, param map[string]json.RawMessage) any {
@@ -711,5 +810,309 @@ func TestDailySongsUpdated(t *testing.T) {
 	}
 	if len(songs) != 1 || songs[0].ID != 42 || !updated.Equal(time.Unix(generated, 0)) {
 		t.Fatalf("daily songs or update time = %+v, %v", songs, updated)
+	}
+}
+
+// Playlist batch edits deduplicate IDs, chunk writes at 100 songs per RPC, and reject empty or invalid inputs.
+func TestPlaylistEditChunksOver100(t *testing.T) {
+	var addChunks [][]int64
+	var delChunks [][]int64
+	fakeLibraryRPC(t, func(method string, param map[string]json.RawMessage) any {
+		switch method {
+		case "GetPlaylistByUin":
+			return map[string]any{"v_playlist": []any{map[string]any{"tid": 900, "dirId": 12, "dirType": 0, "uin": "10001"}}}
+		case "AddSonglist", "DelSonglist":
+			var songs []struct {
+				ID int64 `json:"songId"`
+			}
+			_ = json.Unmarshal(param["v_songInfo"], &songs)
+			ids := make([]int64, len(songs))
+			for i, s := range songs {
+				ids[i] = s.ID
+			}
+			if method == "AddSonglist" {
+				addChunks = append(addChunks, ids)
+			} else {
+				delChunks = append(delChunks, ids)
+			}
+			return map[string]any{"retCode": 0, "result": map[string]any{"tid": 900, "dirId": 12}}
+		default:
+			t.Errorf("unexpected method %s", method)
+			return nil
+		}
+	})
+	if err := AddToPlaylist(900); err == nil {
+		t.Fatal("expected error for empty song list")
+	}
+	if err := AddToPlaylist(900, 1, 0); err == nil {
+		t.Fatal("expected error for non-positive song ID")
+	}
+	input := make([]int64, 0, 240)
+	for i := int64(1); i <= 235; i++ {
+		input = append(input, i)
+	}
+	input = append(input, 1, 50, 100, 200, 235)
+	if err := AddToPlaylist(900, input...); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveFromPlaylist(900, input...); err != nil {
+		t.Fatal(err)
+	}
+	for name, chunks := range map[string][][]int64{"add": addChunks, "remove": delChunks} {
+		if len(chunks) != 3 {
+			t.Fatalf("%s chunk count = %d, want 3", name, len(chunks))
+		}
+		if len(chunks[0]) != 100 || len(chunks[1]) != 100 || len(chunks[2]) != 35 {
+			t.Fatalf("%s chunk sizes = [%d %d %d], want [100 100 35]", name, len(chunks[0]), len(chunks[1]), len(chunks[2]))
+		}
+		if chunks[0][0] != 1 || chunks[2][34] != 235 {
+			t.Fatalf("%s chunk boundaries unexpected: first=%d last=%d", name, chunks[0][0], chunks[2][34])
+		}
+	}
+}
+
+// LikeTracks deduplicates, chunks in batches of 100, skips already matching tracks, and verifies resulting state.
+func TestLikeTracksBatchesDedupsAndSkipsMatching(t *testing.T) {
+	liked := map[string]bool{}
+	var writeChunks [][]int64
+	var failVerify bool
+	fakeLibraryRPC(t, func(method string, param map[string]json.RawMessage) any {
+		switch method {
+		case "get_song_detail_yqq":
+			var id int64
+			_ = json.Unmarshal(param["song_id"], &id)
+			return map[string]any{"track_info": map[string]any{"id": id, "mid": fmt.Sprintf("m%d", id), "title": "Song"}}
+		case "IsSongFanByMid":
+			var mids []string
+			_ = json.Unmarshal(param["v_songMid"], &mids)
+			fan := make(map[string]bool, len(mids))
+			for _, mid := range mids {
+				if failVerify {
+					fan[mid] = false
+				} else {
+					fan[mid] = liked[mid]
+				}
+			}
+			return map[string]any{"m_fan": fan}
+		case "AddSonglist":
+			if string(param["dirId"]) != "201" {
+				t.Errorf("wrong dirId: %s", param["dirId"])
+			}
+			var songs []struct {
+				ID int64 `json:"songId"`
+			}
+			_ = json.Unmarshal(param["v_songInfo"], &songs)
+			ids := make([]int64, len(songs))
+			for i, s := range songs {
+				ids[i] = s.ID
+				liked[fmt.Sprintf("m%d", s.ID)] = true
+			}
+			writeChunks = append(writeChunks, ids)
+			return map[string]any{"retCode": 0, "result": map[string]any{"dirId": 201, "tid": 901}}
+		default:
+			t.Errorf("unexpected method %s", method)
+			return nil
+		}
+	})
+	// Pre-like ID 2 and 105 so they must be skipped during batch write.
+	liked["m2"] = true
+	liked["m105"] = true
+	ids := make([]int64, 0, 125)
+	for i := int64(1); i <= 120; i++ {
+		ids = append(ids, i)
+	}
+	ids = append(ids, 1, 2, 105, 120)
+	if err := LikeTracks(ids, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(writeChunks) != 2 {
+		t.Fatalf("write chunks = %d, want 2", len(writeChunks))
+	}
+	if len(writeChunks[0]) != 99 || len(writeChunks[1]) != 19 {
+		t.Fatalf("write chunk sizes = [%d %d], want [99 19]", len(writeChunks[0]), len(writeChunks[1]))
+	}
+	if slices.Contains(writeChunks[0], 2) || slices.Contains(writeChunks[1], 105) {
+		t.Fatal("LikeTracks wrote tracks that were already liked")
+	}
+	// Repeating the same call writes nothing.
+	writeChunks = nil
+	if err := LikeTracks(ids, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(writeChunks) != 0 {
+		t.Fatalf("repeat LikeTracks wrote %d chunks", len(writeChunks))
+	}
+	// Verification mismatch returns an error.
+	liked["m200"] = false
+	failVerify = true
+	if err := LikeTracks([]int64{200}, true); err == nil {
+		t.Fatal("expected error when verification disagrees with write")
+	}
+}
+
+// LikeTracksWithMIDs reuses known MIDs without per-song SongDetails RPCs,
+// reports partial chunk success via BatchError, and aborts on session switch.
+func TestLikeTracksWithMIDsPartialAndSessionSwitch(t *testing.T) {
+	liked := map[string]bool{}
+	detailCalls := 0
+	writeCalls := 0
+	verifyCalls := 0
+	switchAfterFirstVerify := false
+	failSecond := false
+	fakeLibraryRPC(t, func(method string, param map[string]json.RawMessage) any {
+		switch method {
+		case "get_song_detail_yqq":
+			detailCalls++
+			var id int64
+			_ = json.Unmarshal(param["song_id"], &id)
+			return map[string]any{"track_info": map[string]any{"id": id, "mid": fmt.Sprintf("m%d", id), "title": "Song"}}
+		case "IsSongFanByMid":
+			var mids []string
+			_ = json.Unmarshal(param["v_songMid"], &mids)
+			fan := make(map[string]bool, len(mids))
+			for _, mid := range mids {
+				fan[mid] = liked[mid]
+			}
+			if switchAfterFirstVerify && writeCalls == 1 {
+				verifyCalls++
+				if verifyCalls == 1 {
+					// Simulate signing into a different account right after chunk 1 verifies.
+					setSession(Session{MusicID: "999999", MusicKey: "other-key"})
+				}
+			}
+			return map[string]any{"m_fan": fan}
+		case "AddSonglist":
+			writeCalls++
+			if failSecond && writeCalls == 2 {
+				return map[string]any{"retCode": 500}
+			}
+			var songs []struct {
+				ID int64 `json:"songId"`
+			}
+			_ = json.Unmarshal(param["v_songInfo"], &songs)
+			for _, s := range songs {
+				liked[fmt.Sprintf("m%d", s.ID)] = true
+			}
+			return map[string]any{"retCode": 0, "result": map[string]any{"dirId": 201, "tid": 901}}
+		default:
+			t.Errorf("unexpected method %s", method)
+			return nil
+		}
+	})
+
+	// 1. Known MIDs require zero SongDetails RPCs.
+	knownTracks := []Track{
+		{ID: 1001, MID: "m1001"},
+		{ID: 1002, MID: "m1002"},
+	}
+	if err := LikeTracksWithMIDs(knownTracks, true); err != nil {
+		t.Fatal(err)
+	}
+	if detailCalls != 0 {
+		t.Fatalf("detailCalls = %d, want 0 when MIDs are already known", detailCalls)
+	}
+
+	// 2. Partial chunk failure returns BatchError with chunk 1's confirmed IDs.
+	writeCalls = 0
+	failSecond = true
+	batch := make([]Track, 120)
+	for i := range batch {
+		id := int64(2000 + i)
+		batch[i] = Track{ID: id, MID: fmt.Sprintf("m%d", id)}
+	}
+	err := LikeTracksWithMIDs(batch, true)
+	var batchErr *BatchError
+	if !errors.As(err, &batchErr) {
+		t.Fatalf("expected *BatchError on chunk 2 failure, got %v", err)
+	}
+	if len(batchErr.Succeeded) != 100 {
+		t.Fatalf("batchErr.Succeeded = %d, want 100", len(batchErr.Succeeded))
+	}
+
+	// 3. Session switch after chunk 1 aborts chunk 2 without writing to the new account.
+	writeCalls = 0
+	verifyCalls = 0
+	failSecond = false
+	switchAfterFirstVerify = true
+	batch2 := make([]Track, 120)
+	for i := range batch2 {
+		id := int64(3000 + i)
+		batch2[i] = Track{ID: id, MID: fmt.Sprintf("m%d", id)}
+	}
+	err = LikeTracksWithMIDs(batch2, true)
+	if !errors.Is(err, ErrSessionChanged) {
+		t.Fatalf("expected ErrSessionChanged, got %v", err)
+	}
+	if !errors.As(err, &batchErr) || len(batchErr.Succeeded) != 100 {
+		t.Fatalf("expected 100 confirmed IDs before session switch, got %v", err)
+	}
+	if writeCalls != 1 {
+		t.Fatalf("writeCalls = %d, want 1 (chunk 2 must not run for new account)", writeCalls)
+	}
+
+	// 4. Missing-MID SongDetails fetch also aborts on session switch.
+	var detailIDs []int64
+	fakeLibraryRPC(t, func(method string, param map[string]json.RawMessage) any {
+		if method == "get_song_detail_yqq" {
+			var id int64
+			_ = json.Unmarshal(param["song_id"], &id)
+			detailIDs = append(detailIDs, id)
+			if len(detailIDs) == 1 {
+				setSession(Session{MusicID: "777777", MusicKey: "switched-key"})
+			}
+			return map[string]any{"track_info": map[string]any{"id": id, "mid": fmt.Sprintf("m%d", id), "title": "Song"}}
+		}
+		t.Errorf("unexpected method %s after mid-detail session switch", method)
+		return nil
+	})
+	err = LikeTracksWithMIDs([]Track{{ID: 4001}, {ID: 4002}}, true)
+	if !errors.Is(err, ErrSessionChanged) {
+		t.Fatalf("expected ErrSessionChanged during missing-MID detail fetch, got %v", err)
+	}
+	if len(detailIDs) != 1 {
+		t.Fatalf("detailIDs = %v, want only 1 detail call before aborting on session switch", detailIDs)
+	}
+}
+
+// Playlist batch edit returns BatchError with chunk 1's IDs on chunk 2 failure or session switch.
+func TestPlaylistEditPartialFailureAndSessionSwitch(t *testing.T) {
+	writeCalls := 0
+	failSecond := false
+	switchAfterFirst := false
+	fakeLibraryRPC(t, func(method string, param map[string]json.RawMessage) any {
+		switch method {
+		case "GetPlaylistByUin":
+			return map[string]any{"v_playlist": []map[string]any{{"tid": 900, "dirId": 12, "dirType": 0, "uin": sessionSnapshot().MusicID}}}
+		case "DelSonglist":
+			writeCalls++
+			if failSecond && writeCalls == 2 {
+				return map[string]any{"retCode": 500}
+			}
+			if switchAfterFirst && writeCalls == 1 {
+				setSession(Session{MusicID: "88888", MusicKey: "other-key"})
+			}
+			return map[string]any{"retCode": 0, "result": map[string]any{"tid": 900, "dirId": 12}}
+		default:
+			t.Errorf("unexpected method %s", method)
+			return nil
+		}
+	})
+	ids := make([]int64, 150)
+	for i := range ids {
+		ids[i] = int64(i + 1)
+	}
+	failSecond = true
+	err := RemoveFromPlaylist(900, ids...)
+	var batchErr *BatchError
+	if !errors.As(err, &batchErr) || len(batchErr.Succeeded) != 100 {
+		t.Fatalf("partial remove got err=%v batchErr=%+v, want 100 succeeded", err, batchErr)
+	}
+
+	writeCalls = 0
+	failSecond = false
+	switchAfterFirst = true
+	err = RemoveFromPlaylist(900, ids...)
+	if !errors.Is(err, ErrSessionChanged) || !errors.As(err, &batchErr) || len(batchErr.Succeeded) != 100 || writeCalls != 1 {
+		t.Fatalf("session switch remove got err=%v batchErr=%+v writeCalls=%d", err, batchErr, writeCalls)
 	}
 }

@@ -211,6 +211,7 @@ type ProtocolError struct {
 	Code       int
 	Module     string
 	Method     string
+	Data       map[string]any
 }
 
 func (e *ProtocolError) Error() string {
@@ -297,7 +298,11 @@ func rpcWithSession(ctx context.Context, s Session, module, method string, param
 		if code == 0 {
 			code = subcode
 		}
-		return &ProtocolError{int(gateway), int(code), module, method}
+		var data map[string]any
+		if len(body.Req.Data) > 0 {
+			_ = json.Unmarshal(body.Req.Data, &data)
+		}
+		return &ProtocolError{GlobalCode: int(gateway), Code: int(code), Module: module, Method: method, Data: data}
 	}
 	if out == nil {
 		return nil
@@ -382,7 +387,7 @@ func cgiContext(ctx context.Context, path string, q url.Values, out any) error {
 		if code == 0 {
 			code = subcode
 		}
-		return &ProtocolError{0, int(code), "cgi", path}
+		return &ProtocolError{GlobalCode: 0, Code: int(code), Module: "cgi", Method: path}
 	}
 	return json.Unmarshal(b, out)
 }
@@ -418,6 +423,9 @@ func Sized(pic string, n int) string {
 	if pic == "" {
 		return ""
 	}
+	if strings.HasPrefix(pic, "local-embedded://") || strings.HasPrefix(pic, "local-file://") {
+		return pic
+	}
 	// QQ serves fixed thumbnail sizes; arbitrary UI sizes such as 96 or 600
 	// return 404. Round up to retain detail, capped at the largest supported size.
 	want := "R800x800M000"
@@ -431,17 +439,17 @@ func Sized(pic string, n int) string {
 	if strings.Contains(s, "http://") {
 		s = strings.Replace(s, "http://", "https://", 1)
 	}
-	// Fast scan for (T00[12])R\d+x\d+M000 without regex overhead.
+	// Artist, album and song artwork use T001, T002 and T062 respectively.
 	var out strings.Builder
 	scan, copied := 0, 0
 	for {
-		idx := strings.Index(s[scan:], "T00")
+		idx := strings.Index(s[scan:], "T0")
 		if idx < 0 {
 			break
 		}
 		i := scan + idx
-		if i+5 >= len(s) || (s[i+3] != '1' && s[i+3] != '2') || s[i+4] != 'R' {
-			scan = i + 3
+		if i+5 >= len(s) || (s[i+2:i+4] != "01" && s[i+2:i+4] != "02" && s[i+2:i+4] != "62") || s[i+4] != 'R' {
+			scan = i + 2
 			continue
 		}
 		j := i + 5
@@ -619,6 +627,8 @@ func parseTrack(o object) Track {
 		o = nested
 	}
 	t := Track{ID: number(o, "id", "songid", "songId"), MID: text(o, "mid", "songmid", "songMid"), Name: text(o, "title", "name", "songname", "songName"), Duration: number(o, "interval") * 1000}
+	pay := obj(o["pay"])
+	t.PaidPlay = number(pay, "pay_play", "payplay") == 1 && number(pay, "time_free", "timefree") != 1
 	if raw := o["volume"]; hasRaw(raw) {
 		var volume *Loudness
 		if json.Unmarshal(raw, &volume) == nil && volume != nil && volume.Peak >= 0 {
@@ -628,10 +638,18 @@ func parseTrack(o object) Track {
 	for _, a := range objects(o, "singer", "singers") {
 		t.Artists = append(t.Artists, parseArtist(a))
 	}
-	t.Album = parseAlbum(obj(o["album"]))
-	if t.Album.ID == 0 {
+	album := obj(o["album"])
+	t.Album = parseAlbum(album)
+	if t.Album.ID == 0 && t.Album.MID == "" {
 		t.Album = Album{ID: number(o, "albumid", "album_id"), MID: text(o, "albummid", "album_mid"), Name: text(o, "albumname", "album_name")}
 		t.Album.PicURL = albumCover(t.Album.MID)
+	}
+	// QQ stores the recording's own picture MID separately from its song MID.
+	var vs [2]string
+	if raw := o["vs"]; len(raw) > 0 && json.Unmarshal(raw, &vs) == nil && vs[1] != "" {
+		t.Album.PicURL = "https://y.gtimg.cn/music/photo_new/T062R500x500M000" + vs[1] + ".jpg?max_age=2592000"
+	} else if t.Album.PicURL == "" {
+		t.Album.PicURL = albumCover(text(album, "pmid"))
 	}
 	file := obj(o["file"])
 	t.MediaMID = text(file, "media_mid")

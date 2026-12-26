@@ -61,7 +61,7 @@ func (a *app) mobilePurchasedHeader(d *purchasedData, tab int) {
 	p := a.pal
 	selected := tab
 	ui.Column().Style(s.Width(s.Fill), s.Gap(12), s.Padding(0, 0, 4, 0)).Children(func() {
-		a.mobileSegmented(&selected, func() {
+		a.fillSegments(segmentMobilePurchased, &selected, func() {
 			r := a.route
 			r.tab = selected
 			a.show(r)
@@ -110,7 +110,7 @@ func (a *app) mobilePlayPurchasedSongs(songs []qqmusic.Track, shuffle bool) {
 	if a.pl.Shuffle() != shuffle {
 		a.pl.ToggleShuffle()
 	}
-	a.pl.PlayQueue(songs, firstPlayable(songs))
+	a.pl.PlayQueue(songs, 0)
 }
 
 func (a *app) mobilePurchasedAlbumGrid(albums []qqmusic.AlbumProfile) {

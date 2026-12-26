@@ -908,6 +908,45 @@ func TestLyricsWordFrameBudget(t *testing.T) {
 	}
 }
 
+// The mini ring animates only during visible wave playback and its pause transition.
+func TestMobileMiniRingFrames(t *testing.T) {
+	a := queuePopupApp(2)
+	a.mobile = true
+	out := audio.NewPlayer(&silence{})
+	defer out.Close()
+	out.Seek(100 * time.Second)
+	a.pl.Attach(out)
+	tt := ui.NewTester(func() { a.mobileDock(ui.NewSignal(0)) }, 390, 100)
+	defer tt.Close()
+	check := func(state string, active bool) {
+		t.Helper()
+		tt.Frame()
+		tt.Advance(time.Second)
+		if tt.FrameRequested() != active {
+			t.Fatalf("%s: continuous redraw = %v", state, !active)
+		}
+	}
+	check("glass", false)
+	a.settings.setProgressEffect(progressSquiggly)
+	a.refreshView()
+	check("wave", true)
+	tt.SetWindowHidden(true)
+	check("hidden", false)
+	tt.SetWindowHidden(false)
+	check("visible", true)
+	tt.SetReduceMotion(true)
+	check("reduced motion", false)
+	tt.SetReduceMotion(false)
+	check("motion restored", true)
+	a.pl.TogglePlay()
+	tt.Frame()
+	tt.Advance(100 * time.Millisecond)
+	if !tt.FrameRequested() {
+		t.Fatal("pause skipped the transition")
+	}
+	check("paused", false)
+}
+
 // Tab changes keep the sliding indicator alive across refreshes and stop painting at rest.
 func TestMobileDockIdleFrames(t *testing.T) {
 	for _, reduced := range []bool{false, true} {
@@ -1105,7 +1144,7 @@ func TestSquigglyFrameBudget(t *testing.T) {
 	out.Seek(70 * time.Second)
 	a.pl.Attach(out)
 	tt := ui.NewTester(func() {
-		a.scrubber(&a.barScrub, radixSage(false, 5), radixSage(false, 12), 16, style.Color{}).Style(style.Width(400))
+		a.scrubber(&a.barScrub, radixSage(false, 5), radixSage(false, 12), 16).Style(style.Width(400))
 	}, 400, 40)
 	tt.Advance(time.Second)
 	playing := tt.Stats().Frames
@@ -1213,31 +1252,34 @@ func TestSkeletonFrames(t *testing.T) {
 	}
 }
 
-// Settings segmented controls stay idle at rest and stop requesting frames after hover or selection settles.
-func TestSettingsSegmentedFrameBudget(t *testing.T) {
-	for _, dark := range []bool{false, true} {
-		selected := 0
-		tt := ui.NewTester(func() {
-			settingSegments(&selected, func() {}, "跟随系统", "浅色", "深色")
-		}, 320, 64)
-		tt.SetDark(dark)
-		tt.Frame()
-		if tt.Animating() || tt.FrameRequested() {
-			t.Fatalf("dark=%t: segmented control requested frames at rest", dark)
-		}
-		if err := tt.Hover("深色"); err != nil {
-			t.Fatal(err)
-		}
-		tt.Advance(300 * time.Millisecond)
-		if tt.Animating() || tt.FrameRequested() {
-			t.Fatalf("dark=%t: segmented hover did not return to idle", dark)
-		}
-		if err := tt.Click("浅色"); err != nil {
-			t.Fatal(err)
-		}
-		tt.Advance(500 * time.Millisecond)
-		if tt.Animating() || tt.FrameRequested() {
-			t.Fatalf("dark=%t: segmented selection did not return to idle", dark)
+// Segmented controls stay idle at rest and stop requesting frames after hover or selection settles.
+func TestSegmentedFrameBudget(t *testing.T) {
+	for _, fill := range []bool{false, true} {
+		for _, dark := range []bool{false, true} {
+			selected := 0
+			slide := &segmentSlide{}
+			tt := ui.NewTester(func() {
+				segmentControl(segmentOptions{slide: slide, fill: fill}, &selected, func() {}, "跟随系统", "浅色", "深色")
+			}, 320, 64)
+			tt.SetDark(dark)
+			tt.Frame()
+			if tt.Animating() || tt.FrameRequested() {
+				t.Fatalf("fill=%t dark=%t: segmented control requested frames at rest", fill, dark)
+			}
+			if err := tt.Hover("深色"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(300 * time.Millisecond)
+			if tt.Animating() || tt.FrameRequested() {
+				t.Fatalf("fill=%t dark=%t: segmented hover did not return to idle", fill, dark)
+			}
+			if err := tt.Click("浅色"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(500 * time.Millisecond)
+			if tt.Animating() || tt.FrameRequested() {
+				t.Fatalf("fill=%t dark=%t: segmented selection did not return to idle", fill, dark)
+			}
 		}
 	}
 }
@@ -1263,6 +1305,7 @@ func newTestApp() *app {
 	}
 	a.art = newArtCache(func(func()) {})
 	a.pl = player.New(func(func()) {})
+	a.pl.CanPlay = a.canPlay
 	a.pl.Changed = a.refreshView
 	a.pl.SetVolume(0.5)
 	return a

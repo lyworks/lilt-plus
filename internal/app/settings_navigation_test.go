@@ -215,8 +215,9 @@ func TestSettingsAppearanceSlideAcrossTheme(t *testing.T) {
 	if err := tt.Click("浅色"); err != nil {
 		t.Fatal(err)
 	}
-	if a.appearanceSlide.from <= 1 || a.appearanceSlide.from >= 2 {
-		t.Fatalf("mid-slide rebuild started from %v, want an intermediate position in (1, 2)", a.appearanceSlide.from)
+	slide := a.segmentSlides[segmentAppearance]
+	if slide == nil || slide.from <= 1 || slide.from >= 2 {
+		t.Fatalf("mid-slide rebuild started from %+v, want an intermediate position in (1, 2)", slide)
 	}
 	tt.SetDark(false)
 	tt.Frame()
@@ -334,7 +335,7 @@ func TestSettingsSelectFrames(t *testing.T) {
 	}
 	for _, theme := range []string{"light", "dark"} {
 		for _, menu := range []struct{ name, label string }{
-			{"progress", "选择进度条特效"}, {"font", "选择歌词字体"},
+			{"progress", "选择进度条样式"}, {"font", "选择歌词字体"},
 		} {
 			a := newTestApp()
 			a.settings = defaultSettings()
@@ -395,7 +396,7 @@ func TestSettingsQualityKeyboard(t *testing.T) {
 		tt := ui.NewTester(a.view, 1100, 780)
 		tt.SetDark(dark)
 		tt.Frame()
-		if err := tt.Focus("选择音质"); err != nil {
+		if err := tt.Focus("选择播放音质"); err != nil {
 			t.Fatal(err)
 		}
 		for _, key := range []ui.Key{ui.KeyEscape, ui.KeyEnter} {
@@ -415,7 +416,7 @@ func TestSettingsQualityKeyboard(t *testing.T) {
 			}
 			tt.Key(0, key)
 			tt.Frame()
-			if !tt.Focused("选择音质") || a.route.page != pageSettings {
+			if !tt.Focused("选择播放音质") || a.route.page != pageSettings {
 				t.Fatal("closing the quality menu did not return to the settings control")
 			}
 		}

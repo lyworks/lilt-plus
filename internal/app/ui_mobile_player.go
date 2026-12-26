@@ -2,13 +2,11 @@ package app
 
 import (
 	"math"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/shader"
 
 	"lilt/internal/qqmusic"
 )
@@ -81,61 +79,6 @@ func (a *app) mobileLyricScrollPadding(topPad, height float32) s.Attr {
 func (a *app) mobileLyricRowStyle(hasTranslation bool) s.Attr {
 	metrics := mobileLyricRowMetrics(hasTranslation)
 	return s.Of(s.Padding(metrics.padding, 0), s.Gap(metrics.gap))
-}
-
-const mobileBackdropSource = `package main
-
-var Top vec4
-var Foot vec4
-var Shade vec4
-var Cover vec4
-var Base vec3
-var Alpha float
-` + backdropDither + backdropGrain + `
-
-func Fragment(dst vec4, pos vec2) vec4 {
-	uv := pos / rectSize()
-	c := mix(Top.rgb, Foot.rgb, uv.y)
-	size := image0Size()
-	if size.x > 0 {
-		at := (pos - Cover.xy) / Cover.zw * size
-		body := image0Sample(at).rgb
-		wide := image0Sample((uv * 0.9 + vec2(0.05)) * size).rgb
-		cover := clamp(mix(body, wide, 0.18), vec3(0), vec3(1))
-		luma := dot(cover, vec3(0.2126, 0.7152, 0.0722))
-		tone := 0.44 * luma * (1.45 - 0.45*luma)
-		c = Base + vec3(tone) + 0.38*(cover - vec3(luma))
-	}
-	c = mix(c, Shade.rgb, Shade.a * smoothstep(0.62, 1.0, uv.y))
-	c = mix(c, Shade.rgb, 0.06 * smoothstep(0.25, 0.75, length(uv - vec2(0.5))))
-	pixel := floor(dst.xy)
-	n := dither(pixel) + 2.0*grain(pixel)
-	color := clamp(c + vec3(n / 255.0), vec3(0), vec3(1))
-	return vec4(color * Alpha, Alpha)
-}
-`
-
-var mobileBackdropShader = sync.OnceValue(func() *shader.Shader { return shader.MustCompile(mobileBackdropSource) })
-
-func drawMobileBackdropLayer(p *ui.Painter, r ui.Rect, art *artwork, tint s.Color, alpha float32) {
-	if alpha <= 0 {
-		return
-	}
-	top, foot := backdropColors(tint)
-	var blurred *ui.Bitmap
-	var cover ui.Rect
-	if art != nil && art.backdrop != nil {
-		blurred = art.backdrop
-		w, h := blurred.Size()
-		cover = coverRect(r, float32(w), float32(h))
-	}
-	mobileBackdropShader().Draw(p, r, shader.Options{
-		Uniforms: map[string]any{
-			"Top": top, "Foot": foot, "Shade": radixInk.Alpha(0.22), "Base": radixGray(true, 2),
-			"Cover": [4]float32{cover.X - r.X, cover.Y - r.Y, cover.W, cover.H}, "Alpha": alpha,
-		},
-		Images: [4]*ui.Bitmap{blurred},
-	})
 }
 
 type mobileBackdropLayer struct {
@@ -305,7 +248,7 @@ func (s *mobileBackdropState) update(cue mobileBackdropCue) {
 // music plays, and motion is allowed.
 func (s *mobileBackdropState) step(now time.Time, flow, playing, animate bool) bool {
 	if !flow {
-		s.speed, s.last = 0, time.Time{}
+		s.speed, s.last, s.drift = 0, time.Time{}, 0
 		return false
 	}
 	return s.stepFlow(now, playing, animate)
@@ -326,7 +269,7 @@ func (s *mobileBackdropState) hasFlowArt() bool {
 func (s *mobileBackdropState) draw(p *ui.Painter, r ui.Rect) {
 	flow := s.a.settings.backdropStyle() == backdropFlow
 	moving := s.step(p.Now(), flow, s.a.pl.Playing(), p.Accelerated() && !p.ReduceMotion() && s.hasFlowArt())
-	if flow && s.uniforms == nil {
+	if s.uniforms == nil {
 		s.uniforms = make(map[string]any, 6)
 	}
 	k := float32(0)
@@ -339,11 +282,7 @@ func (s *mobileBackdropState) draw(p *ui.Painter, r ui.Rect) {
 			return
 		}
 		total += weight
-		if flow {
-			drawFlowWithAlpha(p, r, l.art, l.tint, float32(s.drift), weight/total, s.uniforms)
-		} else {
-			drawMobileBackdropLayer(p, r, l.art, l.tint, weight/total)
-		}
+		drawFlowWithAlpha(p, r, l.art, l.tint, float32(s.drift), weight/total, s.uniforms)
 	}
 	for _, l := range s.base {
 		w := l.w
@@ -356,11 +295,7 @@ func (s *mobileBackdropState) draw(p *ui.Painter, r ui.Rect) {
 		paint(*s.target, k)
 	}
 	if total <= 0 {
-		if flow {
-			drawFlowWithAlpha(p, r, nil, radixSage(true, 9), float32(s.drift), 1, s.uniforms)
-		} else {
-			drawMobileBackdropLayer(p, r, nil, radixSage(true, 9), 1)
-		}
+		drawFlowWithAlpha(p, r, nil, radixSage(true, 9), float32(s.drift), 1, s.uniforms)
 	}
 	if moving {
 		p.RepaintAfter(backdropFrame)
@@ -868,7 +803,11 @@ func (a *app) mobileTransport(m *mobileTrackMotion, mode *ui.Signal[int], spacin
 		bottom := max(lerp(28, 22, k)-safe.Get().Bottom, lerp(16, 8, k))
 		return s.Padding(0, 28, bottom, 28)
 	}), s.NoShrink(true)).Children(func() {
-		_, position := a.scrubberWithPosition(&a.npScrub, white.Alpha(.28), white, 38, s.Transparent)
+		bar, position := a.scrubberWithPosition(&a.npScrub, white.Alpha(.28), white, 38)
+		// Give the 38 DIP track a 56 DIP touch target without moving the clocks.
+		// Capture both axes so vertical drift cannot cancel a seek. Rigid zero
+		// bounds keep the track fixed while SliderBase reads only the finger's X.
+		bar.Style(s.HitSlopY(9)).Draggable(nil, ui.DraggableOptions{Bounds: &ui.Rect{}, Rigid: true})
 		ui.Row().Style(s.Justify(s.SpaceBetween), s.TextColor(white.Alpha(.8)), s.FontSize(12), s.FontFeatures("tnum")).Children(func() {
 			ui.Text(func() string { return clock(position()) })
 			ui.Text(func() string { a.viewRevision(); return "−" + clock(max(0, pl.Duration()-position())) })

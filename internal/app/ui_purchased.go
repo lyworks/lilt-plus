@@ -119,11 +119,15 @@ type purchasedID struct {
 	mid string
 }
 
-func (d *purchasedData) markSeen(id int64, mid string) bool {
-	key := purchasedID{mid: mid}
+func purchaseKey(id int64, mid string) purchasedID {
 	if id > 0 {
-		key = purchasedID{id: id}
+		return purchasedID{id: id}
 	}
+	return purchasedID{mid: mid}
+}
+
+func (d *purchasedData) markSeen(id int64, mid string) bool {
+	key := purchaseKey(id, mid)
 	if key == (purchasedID{}) {
 		return true
 	}
@@ -388,19 +392,22 @@ func (a *app) purchasedHeader(d *purchasedData) {
 	a.heading("已购音乐", "")
 	ui.Row().Style(s.Align(s.Center), s.Gap(12), s.Margin(0, 0, 18, 0)).Children(func() {
 		tab := a.route.tab
-		segmentedWithPosition(&tab, func() {
+		a.segments(segmentPurchased, &tab, func() {
 			r := a.route
 			r.tab = tab
 			a.show(r)
-		}, a.collectionTabs, "专辑", "单曲")
+		}, "专辑", "单曲")
 		ui.Box().Style(s.Grow(1))
 		if len(d.songs) > 0 {
 			pillButton(iconPlay, "播放", a.pal.accent, a.pal.onAccent).OnClick(func() {
 				if a.pl.Shuffle() {
 					a.pl.ToggleShuffle()
 				}
-				a.pl.PlayQueue(d.songs, firstPlayable(d.songs))
+				a.pl.PlayQueue(d.songs, 0)
 			})
+		}
+		if a.route.tab == purchasedSongs {
+			a.batchSelectButton(d.songs)
 		}
 		iconButton(iconReload, 17, a.pal.muted, "刷新已购音乐").Disabled(d.page.loading).
 			OnClick(a.action(func() { a.loadPurchased(a.route.tab, true) }))

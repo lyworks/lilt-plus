@@ -31,24 +31,64 @@ type palette struct {
 func paletteFor(t *ui.Theme) palette { return paletteForDark(t.Dark) }
 
 func paletteForDark(dark bool) palette {
-	shade := radixBlack(3)
-	if dark {
-		shade = radixBlack(7)
+	if !dark {
+		return palette{
+			dark:      false,
+			bg:        radixPaper,
+			sidebar:   style.Hex("#f7f8f9"),
+			text:      radixSage(false, 12),
+			muted:     radixSage(false, 11),
+			faint:     radixSage(false, 9),
+			hairline:  radixInk.Alpha(0.06),
+			hover:     radixInk.Alpha(0.035),
+			press:     radixInk.Alpha(0.06),
+			accent:    radixGreen(false, 9),
+			onAccent:  radixPaper,
+			cardShade: radixBlack(3),
+		}
 	}
 	return palette{
-		dark:      dark,
-		bg:        radixSage(dark, 1),
-		sidebar:   radixSage(dark, 2),
-		text:      radixSage(dark, 12),
-		muted:     radixSage(dark, 11),
-		faint:     radixSage(dark, 11),
-		hairline:  radixSage(dark, 6),
-		hover:     radixSage(dark, 3),
-		press:     radixSage(dark, 5),
-		accent:    radixGreen(dark, 9),
+		dark:      true,
+		bg:        radixSage(true, 1),
+		sidebar:   radixSage(true, 2),
+		text:      radixSage(true, 12),
+		muted:     radixSage(true, 11),
+		faint:     radixSage(true, 11),
+		hairline:  radixSage(true, 6),
+		hover:     radixSage(true, 3),
+		press:     radixSage(true, 5),
+		accent:    radixGreen(true, 9),
 		onAccent:  radixPaper,
-		cardShade: shade,
+		cardShade: radixBlack(7),
 	}
+}
+
+// heroCoverShadow keeps large light-mode cover shadows compact enough to avoid
+// 8-bit gray banding on pure white desktop monitors while preserving dark depth.
+func heroCoverShadow(p palette) style.BoxShadow {
+	if !p.dark {
+		return style.BoxShadow{X: 0, Y: 8, Blur: 18, Spread: -4, Color: radixInk.Alpha(0.14)}
+	}
+	return style.BoxShadow{X: 0, Y: 18, Blur: 40, Spread: -10, Color: p.cardShade}
+}
+
+// greenGlassTint colors the mobile dock's selected Liquid Glass tab in the
+// accent green.
+func greenGlassTint(dark bool) style.Color {
+	if dark {
+		return radixGreen(true, 4)
+	}
+	return radixGreen(false, 5)
+}
+
+// locateGlassTint keeps the locate-current-song button green while leaving
+// roughly half the frosted, refracted backdrop showing through the glass.
+// The light mode uses a deeper green than the dock so it reads at lower alpha.
+func locateGlassTint(dark bool) style.Color {
+	if dark {
+		return radixGreen(true, 4).Alpha(.55)
+	}
+	return radixGreen(false, 6).Alpha(.5)
 }
 
 // applyAppTheme configures Lilt's accent, selection, and restrained Sage
@@ -274,8 +314,20 @@ func (a *app) cover(url string, px int, size, radius float32) ui.Element {
 			ui.LiveOpacity(func() float32 { return 1 - in.Get() }))
 		ui.Image(func() ui.ImageSource { return bmp.Get() }).Fit(ui.Cover).Style(style.Position(style.Absolute), style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
 			style.Radius(radius), ui.LiveOpacity(in))
+		coverRim(p.dark, radius, in)
 	})
 	return box
+}
+
+// Keep matching artwork and page backgrounds distinct without clipping or resizing the image.
+func coverRim(dark bool, radius float32, fade *ui.Animated) {
+	color := radixBlack(2)
+	if dark {
+		color = radixWhite(2)
+	}
+	ui.Box().PassThrough(true).Style(style.Position(style.Absolute),
+		style.Top(0), style.Left(0), style.Right(0), style.Bottom(0),
+		style.Radius(radius), style.BorderWidth(1), style.BorderColor(color), ui.LiveOpacity(fade))
 }
 
 // bitmap returns the cover of art, nil while it loads.
@@ -403,74 +455,6 @@ func drawBars(p *ui.Painter, r ui.Rect, st *barState, n int, color style.Color, 
 		x := r.X + float32(i)*(w+gap)
 		p.Fill(ui.Rect{X: x, Y: r.Y + (r.H-h)/2, W: w, H: h}, color, w/2)
 	}
-}
-
-var segmentMotion = ui.Animation{Spring: ui.SpringOptions{Duration: 280 * time.Millisecond, Bounce: 0.08}}
-
-// segmented places equal-width controls over a sliding selection capsule.
-func segmented(selected *int, changed func(), labels ...string) {
-	segmentedWithPosition(selected, changed, nil, labels...)
-}
-
-func segmentedWithPosition(selected *int, changed func(), position *ui.Animated, labels ...string) {
-	t := ui.Current().Theme()
-	const height, inset, radius = 28, 2, 6
-	width := float32(0)
-	for _, l := range labels {
-		width = max(width, ui.ShapeText(l, style.FontSize(13), 0).Width+26)
-	}
-	track, capsule, divider := radixSage(t.Dark, 3), radixSage(t.Dark, 1), radixSage(t.Dark, 6)
-	if t.Dark {
-		capsule = radixSage(true, 5)
-	}
-	choice := ui.NewSignal(*selected)
-	parts := ui.SegmentedBase(choice)
-	if position == nil {
-		position = ui.AnimateTo(func() float32 { return float32(choice.Get()) }, segmentMotion)
-	}
-	n := len(labels)
-	dark := t.Dark
-	parts.Group.Style(style.Height(height), style.Padding(inset), style.Radius(radius), style.Background(track)).Draw(func(p *ui.Painter, r ui.Rect) {
-		at := position.Peek()
-		// Hairlines between segments, but beside the capsule.
-		for i := 1; i < n; i++ {
-			if d := float32(i) - at; d > -1 && d < 2 {
-				continue
-			}
-			x := r.X + inset + float32(i)*width
-			p.Fill(ui.Rect{X: x - 0.5, Y: r.Y + 6, W: 1, H: r.H - 12}, divider, 0)
-		}
-		pill := ui.Rect{X: r.X + inset + at*width, Y: r.Y + inset, W: width, H: r.H - 2*inset}
-		if !dark {
-			p.Shadow(pill, radius-1, 0, 0.5, 1, 0, radixBlack(4))
-			p.Shadow(pill, radius-1, 0, 1, 3, 0, radixBlack(1))
-		}
-		p.Fill(pill, capsule, radius-1)
-	}).Children(func() {
-		for i, l := range labels {
-			seg := parts.Segment().Style(style.Width(width), style.Height(height-2*inset),
-				style.Align(style.Center), style.Justify(style.Center), style.Radius(radius-1),
-				style.Dynamic(func() style.Attr {
-					if choice.Get() != i {
-						return style.Pressed(style.Background(divider))
-					}
-					return style.Attr{}
-				}))
-			seg.Children(func() {
-				ui.Text(l).Style(style.FontSize(13), style.TextColor(style.Palette.Text), style.SingleLine(true))
-			})
-		}
-	})
-	ui.Effect(func() {
-		position.Get()
-		parts.Group.Repaint()
-	})
-	ui.Watch(choice.Get, func(value, _ int) {
-		if value != *selected {
-			*selected = value
-			changed()
-		}
-	})
 }
 
 // paged is how a list loaded a page at a time is coming along.
