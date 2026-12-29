@@ -15,7 +15,7 @@ Lilt Plus 是 [Lilt（Amamiya23/Lilt）](https://github.com/Amamiya23/Lilt) 的�
 
 ## 当前状态
 
-- 当前上游基准为 Lilt 0.8.1 后的主线 `fd90424` 与 MyGo beta.15。Plus 版本见 [mygo.json](mygo.json)，同步与验收记录见 [项目状态](PROJECT-STATE.md)。
+- 当前上游基准为 Lilt 0.8.2 后的主线 `4b7a61a` 与 MyGo beta.17。Plus 版本见 [mygo.json](mygo.json)，同步与验收记录见 [项目状态](PROJECT-STATE.md)。
 - Plus 菜单栏歌词面向 macOS。下载已发布版本请查看 [Lilt Plus Release](https://github.com/lyworks/lilt-plus/releases)。
 - Plus 使用独立签名 OTA 更新。旧版预发行客户端需要先手动安装支持 OTA 的版本。
 

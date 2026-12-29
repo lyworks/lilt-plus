@@ -38,7 +38,7 @@ func (a *app) mobileSelectionCheckbox(checked func() bool) ui.Element {
 	return box
 }
 
-func (a *app) mobileSelectionTopBar(hero bool) {
+func (a *app) mobileSelectionTopBar(hero bool) ui.Element {
 	c := ui.Current()
 	safe := c.SafeArea()
 	p := a.pal
@@ -55,7 +55,14 @@ func (a *app) mobileSelectionTopBar(hero bool) {
 	)
 	if hero {
 		bar.Style(s.Position(s.Absolute), s.Top(0), s.Left(0), s.Right(0)).
-			Material(glass.Blur{Radius: 16})
+			Material(glass.Blur{Radius: 16}).
+			Draw(func(painter *ui.Painter, r ui.Rect) {
+				if painter.Preferences().ReduceTransparency {
+					painter.Fill(r, a.pal.bg, 0)
+					return
+				}
+				painter.Fill(r, a.pal.bg.Alpha(0.88), 0)
+			})
 	}
 	bar.Children(func() {
 		ui.Row().Style(s.Align(s.Center), s.Height(50), s.Padding(0, 10)).Children(func() {
@@ -100,6 +107,7 @@ func (a *app) mobileSelectionTopBar(hero bool) {
 			})
 		})
 	})
+	return bar
 }
 
 func mobileBatchRemoveShortLabel(kind batchRemoveKind) string {
@@ -227,18 +235,20 @@ func (a *app) mobileBatchPlaylistSheet() {
 		if a.route.page == pagePlaylist {
 			excludeID = a.route.id
 		}
-		ui.Column().Style(s.Gap(4), s.Padding(4, 0, 10, 0), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.hairline)).Children(func() {
+		ui.Column().Style(s.Gap(4), s.Padding(4, 0, 10, 0), s.Margin(0, 20), s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.hairline)).Children(func() {
 			ui.Text("添加到歌单").Style(s.FontSize(18), s.FontWeight(700), s.TextColor(p.text))
 			ui.Textf("已选 %d 首歌曲", len(tracks)).Style(s.FontSize(12.5), s.FontFeatures("tnum"), s.TextColor(p.muted))
 		})
-		ui.Column().Style(s.Overflow(s.Scroll), s.Shrink(1), s.MinHeight(0)).Children(func() {
+		ui.Column().Style(s.Width(s.Fill), s.Overflow(s.Scroll), s.Shrink(1), s.MinHeight(0)).Children(func() {
 			a.mobileSheetAction(iconPlus, "新建歌单…", false, func() {
 				open.Set(false)
 				a.batchNewPlaylist(tracks)
 			})
 			targets := a.ownedPlaylistTargets(excludeID)
 			if len(targets) > 0 {
-				ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(p.hairline), s.Margin(4, 0))
+				ui.Box().Style(s.Width(s.Fill), s.Padding(4, 20), s.NoShrink(true)).Children(func() {
+					ui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(p.hairline))
+				})
 			}
 			for _, pl := range targets {
 				plID := pl.ID
@@ -266,7 +276,7 @@ func (a *app) mobileBatchConfirmSheet() {
 			return
 		}
 		p := a.pal
-		ui.Column().Key("mobile-batch-confirm").Style(s.Width(s.Fill), s.Padding(8, 0, 8, 0), s.Gap(8)).Children(func() {
+		ui.Column().Key("mobile-batch-confirm").Style(s.Width(s.Fill), s.Padding(8, 20, 8, 20), s.Gap(8)).Children(func() {
 			ui.Text(spec.title).Style(s.FontSize(20), s.FontWeight(700), s.TextColor(p.text))
 			ui.Text(spec.message).Style(s.FontSize(14), s.TextColor(p.muted), s.LineHeight(1.5))
 			ui.Row().Style(s.Width(s.Fill), s.Gap(10), s.Margin(18, 0, 0, 0)).Children(func() {
