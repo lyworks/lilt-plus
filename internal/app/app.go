@@ -85,8 +85,8 @@ type app struct {
 	viewChanges         *ui.Signal[uint64]
 	pageChanges         uint64
 	artChanges          *ui.Signal[uint64]
-	commentsChanges     *ui.Signal[uint64]
-	membershipChanges   *ui.Signal[uint64]
+	commentsChanges     ui.Signal[uint64]
+	membershipChanges   ui.Signal[uint64]
 	volumeChanges       *ui.Signal[float64]
 	win                 *mygo.Window
 	mainHidden          bool
@@ -232,8 +232,10 @@ type app struct {
 	queuePopup   *ui.ScrollState
 	queuePopupAt int // the floating queue's last followed row, reset when opened
 
-	fmMode        int    // the FM mode chosen, in fmModes
-	radioStarting string // the radio asked for its first songs, or ""
+	fmScenes     *qqmusic.FMSceneList
+	fmLoading    bool
+	fmSheetOpen  bool
+	pendingRadio *radioRequest
 
 	scrub      float64
 	scrubbing  bool
@@ -281,12 +283,12 @@ type app struct {
 	sessionWrites sessionWriter
 	sessionDue    bool // a save of the session is due
 
-	recent        []recentPlay
-	recentLoaded  bool // the saved history was read (or absent)
-	recentLoading bool
-	playedKey     string // the last track recorded in the recent history
-	recentWrites  recentWriter
-	playHistory   playHistoryState
+	recent       []recentPlay
+	recentLoaded bool // the saved history was read (or absent)
+	recentSync   recentSyncState
+	playedKey    string // the last track recorded in the recent history
+	recentWrites recentWriter
+	playHistory  playHistoryState
 }
 
 // viewRevision makes a binding follow changes to main-thread app data.
@@ -302,12 +304,9 @@ func (a *app) refreshView() {
 	a.refreshBindings()
 }
 
-// Catalog pages bind playback locally. FM presents the live player itself.
+// Catalog and FM pages bind playback locally so ticks do not rebuild the page.
 func (a *app) pageRevision() uint64 {
-	rev := a.viewRevision()
-	if a.route.page == pageFM {
-		return rev
-	}
+	a.viewRevision()
 	return a.pageChanges
 }
 
@@ -436,29 +435,19 @@ func (a *app) pruneDownloadProgressSignals() {
 }
 
 func (a *app) commentsRevision() uint64 {
-	if a.commentsChanges == nil {
-		a.commentsChanges = ui.NewSignal(uint64(0))
-	}
 	return a.commentsChanges.Get()
 }
 
 func (a *app) refreshComments() {
-	if a.commentsChanges != nil {
-		a.commentsChanges.Set(a.commentsChanges.Peek() + 1)
-	}
+	a.commentsChanges.Set(a.commentsChanges.Peek() + 1)
 }
 
 func (a *app) membershipRevision() uint64 {
-	if a.membershipChanges == nil {
-		a.membershipChanges = ui.NewSignal(uint64(0))
-	}
 	return a.membershipChanges.Get()
 }
 
 func (a *app) refreshMembership() {
-	if a.membershipChanges != nil {
-		a.membershipChanges.Set(a.membershipChanges.Peek() + 1)
-	}
+	a.membershipChanges.Set(a.membershipChanges.Peek() + 1)
 }
 
 func (a *app) action(fn func()) func() {
@@ -468,6 +457,16 @@ func (a *app) action(fn func()) func() {
 		}
 		fn()
 		a.refreshView()
+	}
+}
+
+func (a *app) playbackAction(fn func()) func() {
+	return func() {
+		if a.cacheMoving {
+			return
+		}
+		fn()
+		a.refreshBindings()
 	}
 }
 
@@ -867,6 +866,7 @@ func Run() error {
 	})
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		a.quitting = true
+		a.recentSync.stopRead()
 		setUIThreadFocused(false)
 		if a.offPowerSource != nil {
 			a.offPowerSource()

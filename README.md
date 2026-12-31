@@ -4,6 +4,8 @@ Lilt Plus 是 [Lilt（Amamiya23/Lilt）](https://github.com/Amamiya23/Lilt) 的�
 
 本项目保留上游的 Go 原生界面、播放器和 QQ 音乐服务接入。Plus 可与原版独立安装，采用独立应用标识与配置目录。
 
+> **本项目与 QQ 音乐官方无关，音乐版权归各权利人所有。**
+
 ## Plus 新增功能
 
 - macOS 菜单栏实时歌词、连续滚动和逐字扫光（普通歌词按时间估算）。
@@ -15,15 +17,16 @@ Lilt Plus 是 [Lilt（Amamiya23/Lilt）](https://github.com/Amamiya23/Lilt) 的�
 
 ## 当前状态
 
-- 当前上游基准为 Lilt 0.8.2 后的主线 `4b7a61a` 与 MyGo beta.17。Plus 版本见 [mygo.json](mygo.json)，同步与验收记录见 [项目状态](PROJECT-STATE.md)。
+- 当前上游基准为 Lilt 0.8.3 后的主线 `5400334` 与 MyGo beta.19。Plus 版本见 [mygo.json](mygo.json)，同步与验收记录见 [项目状态](PROJECT-STATE.md)。
 - Plus 菜单栏歌词面向 macOS。下载已发布版本请查看 [Lilt Plus Release](https://github.com/lyworks/lilt-plus/releases)。
 - Plus 使用独立签名 OTA 更新。旧版预发行客户端需要先手动安装支持 OTA 的版本。
 
 ## 上游项目功能
 
-![上游 Lilt 界面截图](assets/screenshot.png)
+![上游 Lilt 界面截图](assets/screenshots/desktop-home.webp)
 
-- QQ / 微信扫码登录
+- QQ / 微信扫码登录、手机号短信登录
+- 按场景和曲风选择电台，跨设备同步 QQ 音乐最近播放记录
 - 每日推荐、个性化歌曲、推荐歌单、歌单广场、排行榜、我的歌单
 - 搜索单曲、歌手、专辑，支持搜索联想
 - 在线播放受支持的音乐，支持音质切换
@@ -59,8 +62,6 @@ go tool mygo vet .                                           # 静态检查
 - [mygo-cloudmusic](https://github.com/egoist/mygo-cloudmusic)：网易云原生界面与播放器
 - [qq-music-api](https://github.com/Rain120/qq-music-api)：提供登陆、个人内容获取、歌曲播放等
 - [Linux DO](https://linux.do/) 社区
-
-**本项目与 QQ 音乐官方无关，音乐版权归各权利人所有。**
 
 ## 许可证
 
